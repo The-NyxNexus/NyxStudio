@@ -18,6 +18,10 @@ The download holds three folders, all needed in `World of Warcraft\_retail_\Inte
 
 Type `/studio` to open NyxStudio, or `/nyx` for the NyxNexus hub. A short tour is offered the first time you log in.
 
+## Support
+
+NyxNexus addons are free. If you'd like to say thanks, you can leave a tip on [Ko-fi](https://ko-fi.com/nyxnexus). It's entirely optional.
+
 ## Bugs and ideas
 
 Please leave a comment on the [CurseForge page](https://www.curseforge.com/wow/addons/nyxstudio), or open an issue here. A copy of the error (BugSack, or NyxKnacks' Demystify tab) helps a lot.
