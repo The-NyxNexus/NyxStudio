@@ -1,0 +1,85 @@
+# Last updated: December 7, 2026 12:33am Pacific
+## Interface: 120100, 120105, 120107
+## Title: |cff33ffccNyx|r|cff9966ffStudio|r
+## Notes: Style your interface: a cast bar, resource bars, class pips, cooldown tracker bars, and art or 3D models anywhere on screen, all in one window. |cffaaaaaaSlash: /studio or /nyx|r
+## Author: Nyx
+## IconTexture: Interface\AddOns\NyxStudio\Art\NyxStudio_icon
+## Version: 1.0.0
+## SavedVariables: NyxStudioDB, NyxStudioCooldownsDB
+## SavedVariablesPerCharacter: NyxStudioViewerDB, NyxStudioThemesDB, NyxStudioCastBarDB, NyxStudioResourcesDB
+## X-Curse-Project-Name: NyxStudio
+## X-Curse-Project-ID: 1852765
+## AddonCompartmentFunc: NyxStudio_OnAddonCompartmentClick
+
+Release.lua
+Core.lua
+ReleaseNotes.lua
+UI.lua
+Presets.lua
+BuiltInPresets.lua
+NyxHub.lua
+NyxGuide.lua
+Window.lua
+Libs\LibStub\LibStub.lua
+Libs\LibDeflate\LibDeflate.lua
+Libs\LibSerialize\LibSerialize.lua
+Libs\LibEditMode\embed.xml
+Shared\UIWidgets.lua
+Shared\Layers.lua
+Shared\ShowWhen.lua
+Shared\Panels.lua
+Shared\ModelAssets.lua
+Shared\Art.lua
+Shared\FrameNames.lua
+Shared\BarFrames.lua
+Shared\StopMotionData.lua
+Shared\StopMotion.lua
+Shared\FullIndex.lua
+Shared\TextureGrid.lua
+Shared\Viewers.lua
+Shared\AnchorSupport.lua
+Shared\AnchorPicker.lua
+Shared\ModelBrowser.lua
+Shared\TextureBrowser.lua
+Shared\StopMotionView.lua
+Shared\Catalogue.lua
+Shared\Library.lua
+Shared\DevTools.lua
+Shared\LookPresets.lua
+Shared\ImportExport.lua
+Shared\ModelDesigner.lua
+Shared\ArtDesigner.lua
+Modules\Themes\Piece.lua
+Modules\Themes\PieceManager.lua
+Modules\Themes\Core.lua
+Modules\Themes\Tab.lua
+Modules\CastBar\CastBar.lua
+Modules\CastBar\Appearances.lua
+Modules\CastBar\Core.lua
+Modules\CastBar\Tab.lua
+Modules\Resources\ResourceDefs.lua
+Modules\Resources\PipStillData.lua
+Modules\Resources\PipSets.lua
+Modules\Resources\LoadOn.lua
+Modules\Resources\Bar.lua
+Modules\Resources\BarManager.lua
+Modules\Resources\ElvUISkin.lua
+Modules\Resources\Core.lua
+Modules\Resources\Tab.lua
+Modules\Pips\Layout.lua
+Modules\Pips\Backings.lua
+Modules\Pips\Core.lua
+Modules\Pips\Blizzard.lua
+Modules\Pips\BlizzardStyle.lua
+Modules\Pips\Guide.lua
+Modules\Pips\Tab.lua
+Modules\Cooldowns\ElvUISkin.lua
+Modules\Cooldowns\Tracker.lua
+Modules\Cooldowns\BuffBars.lua
+Modules\Cooldowns\Presets.lua
+Modules\Cooldowns\Core.lua
+Modules\Cooldowns\Tab.lua
+Modules\TextureViewer\Core.lua
+Modules\TextureViewer\Tab.lua
+Modules\ModelViewer\Core.lua
+Modules\ModelViewer\Tab.lua

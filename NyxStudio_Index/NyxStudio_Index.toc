@@ -1,0 +1,14 @@
+# Last updated: December 7, 2026 12:33am Pacific
+## Interface: 120100, 120105, 120107
+## Title: |cff33ffccNyx|r|cff9966ffStudio|r Index
+## Notes: The full list of game models, spell textures, atlases and hand-picked interface art that NyxStudio's browsers search. NyxStudio loads it only when you search; it never loads on its own.
+## Author: Nyx
+## IconTexture: Interface\AddOns\NyxStudio_Index\Art\NyxStudio_Index_icon
+## Version: 1.0.0
+## LoadOnDemand: 1
+## Dependencies: NyxStudio
+
+ModelIndexData.lua
+TextureIndexData.lua
+AtlasIndexData.lua
+ArtIndexData.lua

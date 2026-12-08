@@ -1,0 +1,12 @@
+# Last updated: November 30, 2026 1:55am Pacific
+## Interface: 120100, 120105, 120107
+## Title: |cff33ffccNyx|r|cff9966ffStudio|r Resource Art
+## Notes: Animated pip art for NyxStudio's Pip Studio: painted and rune pips in twelve themes, for any class. Pick them in NyxStudio, Pip Studio, Art. NyxStudio loads this pack only when a pip group uses its art.
+## Author: Nyx
+## IconTexture: Interface\AddOns\NyxStudio\Art\NyxStudio_icon
+## Version: 1.0.0
+## Dependencies: NyxStudio
+## LoadOnDemand: 1
+## X-Curse-Project-Name: NyxStudio_ResourceArt
+
+Core.lua
