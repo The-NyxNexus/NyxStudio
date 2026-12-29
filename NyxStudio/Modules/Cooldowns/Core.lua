@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Cooldowns/Core.lua
--- Last updated: December 7, 2026 7:28pm Pacific
+-- Last updated: December 23, 2026 9:21pm Pacific
 --
 -- Saved settings, profiles and startup for the Cooldowns tool. Stores
 -- named profiles of the game's Cooldown Manager layout, assigns them per
@@ -651,17 +651,103 @@ end
 --------------------------------------------------------------------------
 -- Profiles
 -- db.profiles holds the profiles by name and db.profileOrder their order.
+-- Profiles are shared by class (December 20, 2026): profile.class
+-- is the class file name ("SHAMAN") of the characters that see it. A
+-- profile saved before then gets the class of the character that saved
+-- its layout, or else of the characters it is assigned to when they are
+-- all one class; one that can't be told stays without a class and is
+-- listed for every class, so nothing is lost. Names stay unique for the
+-- account (they are the saved keys).
 --------------------------------------------------------------------------
 
--- Returns the profile names in order, skipping names with no profile.
-function CD.GetProfileNames()
-    local out = {}
-    for _, name in ipairs(CD.db.profileOrder) do
-        if CD.db.profiles[name] then
-            table.insert(out, name)
+-- Gives the profiles saved before they were shared by class their class,
+-- once.
+function CD.SortProfilesByClass()
+    local db = CD.db
+    if not db or db.profilesByClass then return end
+    local chars = type(db.chars) == "table" and db.chars or {}
+    for name, profile in pairs(db.profiles) do
+        if type(profile) == "table" and profile.class == nil then
+            local saver = profile.savedBy and chars[profile.savedBy]
+            if type(saver) == "table" and type(saver.classToken) == "string" then
+                profile.class = saver.classToken
+            else
+                local classes, n = {}, 0
+                for _, entry in pairs(chars) do
+                    if type(entry) == "table" and type(entry.classToken) == "string" then
+                        for _, v in pairs(type(entry.assignments) == "table" and entry.assignments or {}) do
+                            if v == name and not classes[entry.classToken] then classes[entry.classToken] = true; n = n + 1 end
+                        end
+                        if entry.appliedProfile == name and not classes[entry.classToken] then classes[entry.classToken] = true; n = n + 1 end
+                    end
+                end
+                if n == 1 then profile.class = next(classes) end
+            end
         end
     end
-    return out
+    db.profilesByClass = true
+end
+
+-- Returns true when this character's class sees the profile.
+function CD.ProfileIsMine(profile)
+    return type(profile) == "table" and (profile.class == nil or profile.class == ClassToken())
+end
+
+-- Returns this class's profile names in order (and those without a
+-- class), skipping names with no profile. Built-in profiles come first.
+function CD.GetProfileNames()
+    CD.SortProfilesByClass()
+    local builtIn, own = {}, {}
+    for _, name in ipairs(CD.db.profileOrder) do
+        local p = CD.db.profiles[name]
+        if CD.ProfileIsMine(p) then
+            table.insert(p.builtIn and builtIn or own, name)
+        end
+    end
+    for _, name in ipairs(own) do builtIn[#builtIn + 1] = name end
+    return builtIn
+end
+
+-- Returns the "already exists" message for a name in use: another
+-- class's profile says so.
+local function NameTaken(name)
+    local p = CD.db.profiles[name]
+    if p and not CD.ProfileIsMine(p) then
+        return "another class already has a profile named \"" .. name .. "\" (names are shared by the account)."
+    end
+
+-- Built-in profiles (December 20, 2026): ready for the Blizzard-style
+-- HUDs (claude/blizzard-style-hud-plan.md in the Project). A built-in
+-- profile is one NyxStudio makes and keeps up to date: it is listed first,
+-- marked "built in", and can be assigned, applied and copied, but not
+-- renamed, saved over or deleted (Copy makes one of your own to change).
+-- CD.SetBuiltInProfile(name, fields) makes or updates one for this class
+-- (fields: data, tracker, icon, note, hud = { specID }); nothing calls it
+-- yet.
+function CD.IsBuiltInProfile(name)
+    local p = name and CD.db and CD.db.profiles[name]
+    return type(p) == "table" and p.builtIn == true
+end
+
+function CD.SetBuiltInProfile(name, fields)
+    name = strtrim(name or "")
+    if name == "" then return false, "give the profile a name." end
+    local p = CD.db.profiles[name]
+    if p and not p.builtIn then return false, NameTaken(name) end
+    if not p then
+        p = { rev = 0, note = "" }
+        CD.db.profiles[name] = p
+        table.insert(CD.db.profileOrder, name)
+    end
+    p.builtIn = true
+    p.class = ClassToken()
+    for k, v in pairs(type(fields) == "table" and fields or {}) do p[k] = DeepCopy(v) end
+    p.rev = (p.rev or 0) + 1
+    return true
+end
+
+
+    return "a profile named \"" .. name .. "\" already exists."
 end
 
 -- Returns the saved profile for a name, or nil.
@@ -735,8 +821,8 @@ end
 function CD.CreateProfile(name, note)
     name = strtrim(name or "")
     if name == "" then return false, "give the profile a name." end
-    if CD.db.profiles[name] then return false, "a profile named \"" .. name .. "\" already exists." end
-    CD.db.profiles[name] = { rev = 0, note = note or "" }
+    if CD.db.profiles[name] then return false, NameTaken(name) end
+    CD.db.profiles[name] = { rev = 0, note = note or "", class = ClassToken() }
     table.insert(CD.db.profileOrder, name)
     return true
 end
@@ -746,6 +832,7 @@ end
 -- until the delete is undone. Returns true, or false and a message.
 function CD.DeleteProfile(name)
     if not CD.db.profiles[name] then return false, "there is no such profile." end
+    if CD.db.profiles[name].builtIn then return false, "a built-in profile can't be deleted." end
 
     local removedProfile = DeepCopy(CD.db.profiles[name])
     local removedIndex
@@ -775,8 +862,9 @@ end
 local function RenameProfileRaw(oldName, newName)
     newName = strtrim(newName or "")
     if not CD.db.profiles[oldName] then return false, "there is no such profile." end
+    if CD.db.profiles[oldName].builtIn then return false, "a built-in profile can't be renamed; Copy makes one of your own." end
     if newName == "" then return false, "give the profile a new name." end
-    if CD.db.profiles[newName] then return false, "a profile named \"" .. newName .. "\" already exists." end
+    if CD.db.profiles[newName] then return false, NameTaken(newName) end
     CD.db.profiles[newName] = CD.db.profiles[oldName]
     CD.db.profiles[oldName] = nil
     for i, n in ipairs(CD.db.profileOrder) do
@@ -813,8 +901,11 @@ function CD.DuplicateProfile(name, newName)
     if not src then return false, "there is no such profile." end
     newName = strtrim(newName or "")
     if newName == "" then return false, "give the copy a name." end
-    if CD.db.profiles[newName] then return false, "a profile named \"" .. newName .. "\" already exists." end
+    if CD.db.profiles[newName] then return false, NameTaken(newName) end
     CD.db.profiles[newName] = DeepCopy(src)
+    CD.db.profiles[newName].class = ClassToken()
+    -- A copy of a built-in profile is the player's own.
+    CD.db.profiles[newName].builtIn, CD.db.profiles[newName].hud = nil, nil
     table.insert(CD.db.profileOrder, newName)
     return true
 end
@@ -838,7 +929,12 @@ function CD.SaveLayoutIntoProfile(name)
     if not CD.db.profiles[name] then
         CD.CreateProfile(name)
     end
+    if CD.db.profiles[name].builtIn then
+        Print("\"" .. name .. "\" is built in, so it can't be saved over. Copy it to make one of your own.")
+        return false
+    end
     local profile = CD.db.profiles[name]
+    if profile.class == nil then profile.class = ClassToken() end
     local rev = (profile.rev or 0) + 1
     profile.data = data
     profile.savedBy = CharKey()
@@ -1068,6 +1164,9 @@ local function RefreshBarsForSpec()
     if CD.Tracker and CD.Tracker.UpdateAllBarVisibility then
         pcall(CD.Tracker.UpdateAllBarVisibility)
     end
+    -- Groups locked to a spec (the Nyx HUD's) show their Move mode tab
+    -- only on that spec.
+    if CD.Groups and CD.Groups.LayoutAll then pcall(CD.Groups.LayoutAll) end
 end
 CD.RefreshBarsForSpec = RefreshBarsForSpec
 
@@ -1122,7 +1221,7 @@ end
 
 -- Prints the list of subcommands.
 local function PrintHelp()
-    Print("/nyxcdm commands (or just /nyxcdm to open the Buffs & Cooldowns tab):")
+    Print("/nyxcdm commands (or just /nyxcdm to open Abilities):")
     print("  /nyxcdm save [profile]: save this character's Cooldown Manager layout into a profile (default: the one for your spec)")
     print("  /nyxcdm apply [profile]: apply a profile now (default: the one for your spec); sync and load do the same")
     print("  /nyxcdm assign <profile>: use a profile for your current spec and hero loadout")
@@ -1136,12 +1235,12 @@ end
 -- Handles /nyxcdm.
 local function HandleSlash(msg)
     if not CD.db then
-        Print("Buffs & Cooldowns is turned off. Turn it on from the Home tab, then type /reload.")
+        Print("Abilities and Buffs is turned off. Turn it on from the Home tab, then type /reload.")
         return
     end
     msg = strtrim(msg or "")
     if msg == "" then
-        NS:OpenTab("cooldowns")
+        NS:OpenTab("abilities")
         return
     end
 
@@ -1259,9 +1358,12 @@ local function OnEvent(self, event)
         local ok, err = pcall(function()
             CD.Tracker.LoadBarsFromDB()
             CD.RefreshElvUISkins()
+            -- HUDs built before a change to the HUD's icon settings get
+            -- the new ones (HUD.UpgradeLooks, December 22, 2026).
+            if CD.HUD and CD.HUD.UpgradeLooks then CD.HUD.UpgradeLooks() end
         end)
         if not ok then
-            Print("Buffs & Cooldowns couldn't start: " .. tostring(err))
+            Print("Abilities and Buffs couldn't start: " .. tostring(err))
         end
     elseif event == "COOLDOWN_VIEWER_DATA_LOADED" then
         CD.Tracker.ResetCDMCache()
@@ -1291,7 +1393,7 @@ local function Start()
     if CD.BuffBars then CD.BuffBars.Init() end
     NS:RegisterMover(function(unlocked)
         CD.Tracker.SetAllLocked(not unlocked)
-        if CD.BuffBars and CD.BuffBars.ShowArea then CD.BuffBars.ShowArea(unlocked) end
+        if CD.BuffBars and CD.BuffBars.SetMoveMode then CD.BuffBars.SetMoveMode(unlocked) end
     end, "cooldowns")
     NS:RegisterTester(function(on) CD.Tracker.SetTestMode(on) end)
     NS:OnElvUIChanged(function() CD.RefreshElvUISkins() end)

@@ -1,10 +1,11 @@
 -- NyxStudio/Modules/CastBar/Appearances.lua
--- Last updated: December 5, 2026 9:04pm Pacific
+-- Last updated: December 28, 2026 8:17pm Pacific
 --
 -- Cast bar appearances: the look of the bar (AV.LOOK_FIELDS.castbar)
 -- kept apart from where it sits. Default is one appearance shared by
--- every character on the account; each spec of a character can have an
--- appearance of its own, used whenever that character is in that spec.
+-- every character on the account; a character can also have bars of its
+-- own, and each of its specs uses one bar: one of those, Default, or none.
+-- The Specs ticks under Visibility decide which (Ap.Assign).
 -- All of them are saved account-wide, so any character can copy any
 -- other character's appearance. Also the player's saved presets (looks
 -- kept under a name, to load into any appearance) and the export and
@@ -106,7 +107,12 @@ end
 --   chars["Name-Realm"] = {
 --     name, class (the class token), className, migrated,
 --     specs = { { id, name, icon }, ... }   every spec of the class
---     own[specID] = look                    specs with their own look
+--     own[id] = look     this character's own bars. id is a spec ID for
+--                        bars from before December 28, 2026 (that spec
+--                        uses it unless use says otherwise), 900001 and up
+--                        for new ones, 800000 + spec ID for a spec HUD's
+--     names[id] = name   a bar's name, when it isn't a spec's
+--     use[specID] = id, "default" or "none"
 --   }
 --   named[name] = look    the player's saved presets, by name
 --------------------------------------------------------------------------
@@ -229,17 +235,153 @@ function Ap.DeleteNamed(name)
     return true
 end
 
--- Returns the key of the appearance this character shows now: its
--- current spec's own appearance, or "default".
+--------------------------------------------------------------------------
+-- Which spec uses which bar
+--------------------------------------------------------------------------
+
+Ap.FIRST_ID, Ap.HUD_ID = 900001, 800000
+
+-- Returns what a spec of a character entry (this character's by default)
+-- uses: a bar's id, "default" or "none".
+function Ap.UseOf(specID, e)
+    e = e or Ap.CharEntry()
+    local own = type(e.own) == "table" and e.own or {}
+    local u = type(e.use) == "table" and e.use[specID] or nil
+    if u == "none" or u == "default" then return u end
+    if u ~= nil and own[u] then return u end
+    if u == nil and own[specID] then return specID end
+    return "default"
+end
+
+-- Puts a spec on a bar's id, "default" or "none".
+function Ap.Assign(specID, what)
+    local e = Ap.CharEntry()
+    if type(e.use) ~= "table" then e.use = {} end
+    e.use[specID] = what
+end
+
+-- Returns this character's specs that use a bar: { id, name, icon }.
+function Ap.UsersOf(what)
+    local e, out = Ap.CharEntry(), {}
+    for _, spec in ipairs(e.specs) do
+        if Ap.UseOf(spec.id, e) == what then out[#out + 1] = spec end
+    end
+    return out
+end
+
+-- Returns true when the spec being played has no cast bar.
+function Ap.NoBar()
+    local specID = Ap.CurrentSpecID()
+    return specID ~= nil and Ap.UseOf(specID) == "none"
+end
+
+-- Returns the ids of this character's own bars: its specs' in the game's
+-- order, then the others.
+function Ap.BarIDs()
+    local e, out, seen = Ap.CharEntry(), {}, {}
+    for _, spec in ipairs(e.specs) do
+        if e.own[spec.id] then out[#out + 1] = spec.id; seen[spec.id] = true end
+    end
+    local rest = {}
+    for id in pairs(e.own) do if not seen[id] then rest[#rest + 1] = id end end
+    table.sort(rest)
+    for _, id in ipairs(rest) do out[#out + 1] = id end
+    return out
+end
+
+function Ap.HasBar(id) return id ~= nil and Ap.CharEntry().own[id] ~= nil end
+
+-- Returns a bar's name (of character entry e).
+function Ap.BarName(id, e)
+    e = e or Ap.CharEntry()
+    if type(e.names) == "table" and e.names[id] then return e.names[id] end
+    for _, spec in ipairs(type(e.specs) == "table" and e.specs or {}) do
+        if spec.id == id then return spec.name end
+    end
+    return "Cast bar"
+end
+
+function Ap.SetBarName(id, name)
+    local e = Ap.CharEntry()
+    if type(e.names) ~= "table" then e.names = {} end
+    e.names[id] = name
+end
+
+-- Makes a bar with a look and returns its id.
+function Ap.AddBar(look, name)
+    local e, id = Ap.CharEntry(), Ap.FIRST_ID
+    while e.own[id] do id = id + 1 end
+    e.own[id] = Copy(look)
+    Ap.SetBarName(id, name)
+    return id
+end
+
+-- Deletes a bar. The specs that used it have no cast bar until another is
+-- ticked for them.
+function Ap.DeleteBar(id)
+    local e = Ap.CharEntry()
+    for _, spec in ipairs(Ap.UsersOf(id)) do Ap.Assign(spec.id, "none") end
+    e.own[id] = nil
+    if type(e.names) == "table" then e.names[id] = nil end
+end
+
+-- A spec HUD's cast bar: a bar of its own that the spec uses while the HUD
+-- is on. BorrowSpec returns what ReturnSpec needs to put things back.
+function Ap.BorrowSpec(specID, look, name)
+    local e = Ap.CharEntry()
+    local was = type(e.use) == "table" and e.use[specID] or false
+    local id = Ap.HUD_ID + specID
+    e.own[id] = Copy(look)
+    Ap.SetBarName(id, name)
+    Ap.Assign(specID, id)
+    return was
+end
+function Ap.ReturnSpec(specID, was)
+    local e, id = Ap.CharEntry(), Ap.HUD_ID + specID
+    if type(e.use) == "table" and e.use[specID] == id then e.use[specID] = was or nil end
+    e.own[id] = nil
+    if type(e.names) == "table" then e.names[id] = nil end
+end
+
+-- Once per character: the spec ticks used to only hide the bar, and each
+-- spec had a bar of its own whatever they said. A spec that was unticked
+-- has no bar now. A bar that is the same as a saved preset takes its name.
+function Ap.MoveToBars()
+    local e, db = Ap.CharEntry(), AC.db
+    -- The first Delete (earlier the same day) turned the whole bar off.
+    if db.deleted then db.enabled = true end
+    db.deleted = nil
+    if e.barsMoved or #e.specs == 0 then return end
+    e.barsMoved = true
+    local lo = type(db.loadOn) == "table" and db.loadOn or nil
+    if lo and type(lo.specs) == "table" then
+        if next(lo.specs) then
+            for _, spec in ipairs(e.specs) do
+                if not lo.specs[spec.id] then Ap.Assign(spec.id, "none") end
+            end
+        end
+        lo.specs = nil
+        if not next(lo) then db.loadOn = nil end
+    end
+    for id, look in pairs(e.own) do
+        for name, saved in pairs(Ap.Data().named) do
+            if Same(look, saved) then Ap.SetBarName(id, name) break end
+        end
+    end
+end
+
+-- Returns the key of the appearance this character shows now: the bar its
+-- current spec uses ("spec:<id>"), or "default".
 function Ap.ActiveKey()
     local specID = Ap.CurrentSpecID()
-    if specID and Ap.CharEntry().own[specID] then return "spec:" .. specID end
+    local u = specID and Ap.UseOf(specID)
+    if type(u) == "number" then return "spec:" .. u end
     return "default"
 end
 
 -- Returns true when this character's spec specID has its own appearance.
 function Ap.HasOwn(specID)
-    return Ap.CharEntry().own[specID] ~= nil
+    return type(Ap.UseOf(specID)) == "number"
 end
 
 -- Gives spec specID its own appearance, starting as a copy of Default.
@@ -262,7 +404,7 @@ function Ap.CountUsingDefault()
     for _, e in pairs(Ap.Data().chars) do
         if type(e) == "table" and type(e.specs) == "table" then
             for _, spec in ipairs(e.specs) do
-                if not (type(e.own) == "table" and e.own[spec.id]) then n = n + 1 end
+                if Ap.UseOf(spec.id, e) == "default" then n = n + 1 end
             end
         end
     end
@@ -304,9 +446,10 @@ function Ap.ListAll()
             local ids = {}
             for id in pairs(e.own) do ids[#ids + 1] = id end
             table.sort(ids)
-            local group = (e.name or k:match("^[^-]+") or k) .. (e.className and (" (" .. e.className .. ")") or "")
+            local group = AV.CharLabel(k, false, e.class)
             for _, id in ipairs(ids) do
-                local name, icon = SpecName(e, id)
+                local _, icon = SpecName(e, id)
+                local name = Ap.BarName(id, e)
                 out[#out + 1] = { key = "char:" .. k .. ":" .. id, group = group, text = name, icon = icon, here = k == me }
             end
         end
@@ -374,7 +517,10 @@ end
 -- a spec change.
 function Ap.Sync()
     if not AC.db then return end
-    if Ap.Migrate() then Ap.ApplyActive() end
+    if Ap.Migrate() then
+        Ap.MoveToBars()
+        Ap.ApplyActive()
+    end
 end
 
 -- Runs when the bar is about to be built at login.

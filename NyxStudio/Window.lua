@@ -1,10 +1,10 @@
 -- NyxStudio/Window.lua
--- Last updated: December 6, 2026 5:51pm Pacific
+-- Last updated: December 29, 2026 12:39am Pacific
 --
--- The NyxStudio main window: a column of tab buttons on the left (Home
--- first, then one per tool), the grid and Move mode at the foot of that
--- column, and the selected tab's page on the right. The Home tab turns tools on or
--- off, opens their tabs, and holds the everything-at-once buttons. The
+-- The NyxStudio main window: a menu on the left (Home, what you can make,
+-- the Library, and Move Mode with the grid at its foot) and the chosen
+-- page on the right. The Home page asks what you would like to make, lists
+-- what is on screen, and holds the everything-at-once settings. The
 -- window is built the first time it is opened and remembers its position
 -- and the tab shown last. This file also connects NyxStudio to NyxNexus,
 -- the window opened with /nyx (NyxHub.lua).
@@ -25,19 +25,16 @@ local WINDOW_WIDTH, WINDOW_HEIGHT = 1250, 780
 local TITLE_HEIGHT = 30
 -- Minimized, the window folds down to its title strip, this wide.
 local MINI_WIDTH = 236
-local NAV_WIDTH, NAV_BUTTON_HEIGHT, NAV_GAP = 176, 26, 4
--- The Move mode box is at least this tall: its check box and four lines of
--- note, the most the game's font wraps it to.
-local MOVE_PANEL_MIN_H = 92
--- The grid box above it: a check box and the size menu.
-local GRID_PANEL_H = 38
+local NAV_WIDTH, NAV_BUTTON_HEIGHT, NAV_GAP = 176, 28, 2
+-- The box at the foot of the menu: Move Mode, and the grid under it.
+local MOVE_PANEL_H = 76
 local GRID_SIZE_MENU_W = 92
 local PAGE_X, PAGE_WIDTH = 200, 1038
 local PAGE_HEIGHT = WINDOW_HEIGHT - 42 - 10
--- The Home page banner spans the page. The art is 3336 by 536 and fills the
--- top 165 rows of a 1024 by 256 texture.
-local BANNER_WIDTH = PAGE_WIDTH
-local BANNER_HEIGHT = math.floor(PAGE_WIDTH * 536 / 3336 + 0.5)
+-- The Home page banner, in the page's top right corner. The art is 3336 by
+-- 536 and fills the top 165 rows of a 1024 by 256 texture.
+local BANNER_WIDTH = 300
+local BANNER_HEIGHT = math.floor(BANNER_WIDTH * 536 / 3336 + 0.5)
 local BANNER_TEX_BOTTOM = 165 / 256
 NS.PAGE_WIDTH, NS.PAGE_HEIGHT = PAGE_WIDTH, PAGE_HEIGHT
 
@@ -161,6 +158,10 @@ function Window.ConnectNyxHub()
     if not hub then return end
     -- The Studio button opens the Home tab; /nyx reopens the tab shown last.
     hub:Register("studio", function() NS:OpenTab("hub") end, function() Window:Open(NS:GetDB().lastTab) end)
+    -- /nyx cdm opens Abilities.
+    if type(hub.commands) == "table" then
+        hub.commands.cdm = { help = "/nyx cdm opens Abilities in NyxStudio.", run = function() NS:OpenTab("abilities") end }
+    end
     local knacks = C_AddOns and C_AddOns.IsAddOnLoaded and select(2, pcall(C_AddOns.IsAddOnLoaded, "NyxKnacks"))
     if not knacks then
         if type(hub.SetBanner) == "function" then
@@ -196,49 +197,37 @@ end
 function Window.TourSteps()
     local function open(key) return function() NS:OpenTab(key) end end
     local function tab(key) local m = NS:Module(key); return m and m.Tab end
+    local function menu(...)
+        local keys = { ... }
+        return function() return NavButtons(keys) end
+    end
     local steps = {
         { title = "NyxStudio", open = open("hub"),
-          text = "NyxStudio styles your interface. Each tool has its own tab on the left. Open this window any time with /studio, or /nyx for NyxNexus.",
-          target = function() return NavButtons({ "hub", "themes", "castbar", "resources", "pips", "cooldowns", "textureviewer", "modelviewer" }) end },
+          text = "Everything you can make is in this menu, and the Library under it holds the game's art and 3D models. Open this window any time with /studio, or /nyx for NyxNexus.",
+          target = menu("hub", "nyxhud", "castbar", "resources", "pips", "abilities", "buffs", "themes", "textureviewer", "modelviewer") },
         { title = "Home", open = open("hub"),
-          text = "Turn any tool on or off here. A tool you turn off stops loading after /reload.",
+          text = "Not sure where to start? Pick what you would like to make. Home also lists what is on your screen now: click a line to change it.",
+          target = function() return Window.homeCards end },
+        { title = "Nyx HUD", tool = "cooldowns", open = open("nyxhud"),
+          text = "The quickest start: a HUD for your spec. Pick the one designed for it, or plain rows that start from Luxthos's Cooldown Manager layouts. Three short pages set it up, and you can change anything after.",
           target = function()
-              local out = {}
-              for _, row in pairs(Window.hubRows or {}) do out[#out + 1] = row.button; out[#out + 1] = row.check end
-              return out
+              local cd = NS:Module("cooldowns")
+              return cd and cd.HUD and cd.HUD.page and cd.HUD.page.setup or NavButtons({ "nyxhud" })
           end },
-        { title = "Cast Bar", tool = "castbar", open = open("castbar"),
-          text = "Your cast bar, shown live here as you change it. Preview a cast (top right) shows it filling.",
-          target = function() local t = tab("castbar"); return t and t.preview and t.preview.panel end },
-        { title = "Choose an appearance or preset", tool = "castbar", open = open("castbar"),
-          text = "Appearance chooses what you are changing: Default is shared by all your characters, or a spec can have its own. Load a preset... starts you off with a ready-made design, and Import... and Export... share appearances as text.",
-          target = function() local t = tab("castbar"); return t and { t.appearancePick, t.copyFrom, t.importButton, t.exportButton } end },
-        { title = "One layout for every tool", tool = "castbar", open = open("castbar"),
-          text = "Every tool lists its settings in the same order: Size & Position, Colors, Icon & Ring, Text & Spark, Frame & Fill, 3D Model and Visibility, then anything of its own.",
-          target = function() local t = tab("castbar"); return t and t.subTabs end },
-        { title = "Changes show at once", tool = "castbar", open = open("castbar"),
-          text = "Every change shows on screen right away. Undo changes goes back to your last Save, and Save as New Preset keeps your design to use again.",
-          target = function() local t = tab("castbar"); return t and t.applyBar end },
+        { title = "Settings are always in the same place", tool = "castbar", open = open("castbar"),
+          text = "The preview is live, and the tabs under it hold the settings, in the same order on every tool. Changes show on screen at once.",
+          target = function() local t = tab("castbar"); return t and { t.preview and t.preview.panel or t.subTabs, t.subTabs } end },
         { title = "Applies to", tool = "castbar", open = open("castbar"),
-          text = "This says who a tool's settings are for: all your characters, this character, or one spec.",
+          text = "This says who a page's settings are for: every character, one spec, or the character you're on.",
           target = function() local t = tab("castbar"); return t and t.appliesTo end },
-        { title = "Resource Bars", tool = "resources", open = open("resources"),
-          text = "Health, power and class resource bars with painted frames, fills, backings and 3D models. Click + New to make a bar, or Add a bar set... for a ready-made group.",
-          target = function() local t = tab("resources"); return t and t.newBtn end },
         { title = "Pip Studio", tool = "pips", open = open("pips"),
-          text = "Your class points, such as Combo Points, Holy Power and Runes, as icon pips in any shape, with painted animated art. Guided setup walks you through making them.",
-          target = function() local t = tab("pips"); return t and t.guideBtn end },
-        { title = "Buffs & Cooldowns", tool = "cooldowns", open = open("cooldowns"),
-          text = "Save Cooldown Manager layouts per spec, make tracker bars that light up your abilities, and style the game's buff bars.",
-          target = function() local t = tab("cooldowns"); return t and t.widgets and t.widgets.subTabs end },
-        { title = "Themes", tool = "themes", open = open("themes"),
-          text = "Place art or a 3D model anywhere on screen, such as a crest by your player frame or a glow behind your action bars. Click + New to place one; put pieces in a group to move them as one.",
-          target = function() local t = tab("themes"); return t and t.newButton end },
-        { title = "Texture Viewer and Model Viewer", open = open("hub"),
-          text = "Browse the game's art and 3D effects, save favorites, and send one straight to a tool.",
-          target = function() return NavButtons({ "textureviewer", "modelviewer" }) end },
-        { title = "Move mode", open = open("hub"),
-          text = "Tick Move mode to drag anything NyxStudio shows. Grid, just above it, draws lines to help you line things up.",
+          text = "Pip Studio turns your class points (Combo Points, Holy Power, Runes and more) into art. Click + New to make some, then pick from designs that play as you browse. In the preview, click one pip to change just that one.",
+          target = function() local t = tab("pips"); return t and t.newBtn end },
+        { title = "Buffs", tool = "cooldowns", open = open("buffs"),
+          text = "Give any buff a NyxStudio bar, or show it as an icon. The game has to track a buff before a bar can follow it: put it on Tracked Bars in the game's Cooldown Settings, and keep the Cooldown Manager on. In combat the game may hide a buff's seconds from addons; the bar still drains on time.",
+          target = menu("buffs") },
+        { title = "Move Mode", open = open("hub"),
+          text = "Turns on Move Mode: drag anything NyxStudio shows, and it snaps to what it meets (hold Shift to place it freely). Pull a handle to resize. Draw a box around several to move or group them.",
           target = function() return Window.movePanel end },
     }
     -- Steps for tools that are turned off are left out.
@@ -283,22 +272,55 @@ end
 -- Tabs
 --------------------------------------------------------------------------
 
--- Returns the tab list in display order: Home, then each tool.
-function Window:TabList()
-    local list = { { key = "hub", label = "Home" } }
+-- The left menu. head entries are headings. tool is the tool a page
+-- belongs to when its key isn't the tool's own: Nyx HUD, Abilities and
+-- Buffs are three views of one tool (the tool's view function shows one).
+Window.NAV = {
+    { key = "hub", label = "Home" },
+    { head = "Make" },
+    { key = "nyxhud", label = "Nyx HUD", tool = "cooldowns" },
+    { key = "castbar", label = "Cast Bar" },
+    { key = "resources", label = "Resource Bars" },
+    { key = "pips", label = "Pip Studio" },
+    { key = "abilities", label = "Abilities", tool = "cooldowns" },
+    { key = "buffs", label = "Buffs", tool = "cooldowns" },
+    { key = "themes", label = "Themes" },
+    { head = "Library" },
+    { key = "textureviewer", label = "Textures" },
+    { key = "modelviewer", label = "Models" },
+}
+
+-- Returns the menu's pages in order: the ones above, then any tool that
+-- isn't among them (a developer tool). With heads true the headings too.
+function Window:TabList(heads)
+    local list, seen = {}, {}
+    for _, n in ipairs(self.NAV) do
+        if n.key or heads then list[#list + 1] = n end
+        if n.key then seen[n.tool or n.key] = true end
+    end
     for _, m in ipairs(NS.ModuleOrder) do
-        list[#list + 1] = { key = m.key, label = m.label }
+        if not seen[m.key] then list[#list + 1] = { key = m.key, label = m.label } end
     end
     return list
 end
 
+-- Returns the menu entry for key, or nil. A tool's own key ("cooldowns")
+-- gives the view of it shown last.
+function Window:NavFor(key)
+    local first
+    for _, n in ipairs(self:TabList()) do
+        if n.key == key then return n end
+        if n.tool == key then
+            if n.key == (self.lastView and self.lastView[key]) then return n end
+            if not first and n.key == "abilities" then first = n end
+        end
+    end
+    return first
+end
+
 -- Returns true when key names a tab in the tab list.
 function Window:IsValidTab(key)
-    if type(key) ~= "string" then return false end
-    for _, tab in ipairs(self:TabList()) do
-        if tab.key == key then return true end
-    end
-    return false
+    return type(key) == "string" and self:NavFor(key) ~= nil
 end
 
 --------------------------------------------------------------------------
@@ -332,6 +354,38 @@ end
 --------------------------------------------------------------------------
 -- Building the window
 --------------------------------------------------------------------------
+
+-- Creates one line of the menu: its name at the left; the chosen one has a
+-- teal wash and a gradient bar at its left edge.
+local function NavButton(parent, label)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(NAV_WIDTH, NAV_BUTTON_HEIGHT)
+    local wash = b:CreateTexture(nil, "BACKGROUND")
+    UI.GradTex(wash, 0.24, 0.03)
+    wash:SetAllPoints()
+    local bar = b:CreateTexture(nil, "ARTWORK")
+    bar:SetColorTexture(1, 1, 1, 1)
+    bar:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+    bar:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
+    bar:SetWidth(3)
+    pcall(bar.SetGradient, bar, "VERTICAL", CreateColor and CreateColor(UI.B.r, UI.B.g, UI.B.b, 1), CreateColor and CreateColor(UI.A.r, UI.A.g, UI.A.b, 1))
+    local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    fs:SetPoint("LEFT", b, "LEFT", 14, 0)
+    b:SetFontString(fs)
+    b:SetText(label)
+    b.wash, b.bar = wash, bar
+    local function Draw(self, over)
+        self.wash:SetShown(self.selected or over)
+        self.wash:SetAlpha(self.selected and 1 or 0.45)
+        self.bar:SetShown(self.selected)
+        if self.selected or over then fs:SetTextColor(1, 1, 1) else fs:SetTextColor(0.78, 0.78, 0.82) end
+    end
+    function b:SetSelected(on) self.selected = on and true or false; Draw(self, false) end
+    b:SetScript("OnEnter", function(self) Draw(self, true) end)
+    b:SetScript("OnLeave", function(self) Draw(self, false) end)
+    b:SetSelected(false)
+    return b
+end
 
 -- Creates the window: frame, title strip, Close button, tab column, Move
 -- mode and page area. Pages are created later, the first time each tab
@@ -421,7 +475,7 @@ function Window:Build()
     minBtn.bar, minBtn.box = bar, box
     UI.Tooltip(minBtn, "Minimize or restore", function()
         if Window.minimized then return "Opens the window to its full size again, where it is now. A double click on the title does the same." end
-        return "Folds the window down to its title strip so you can see the screen behind it. Move mode, the grid and test values keep going. A double click on the title does the same."
+        return "Folds the window down to its title strip so you can see the screen behind it. Move Mode, the grid and test values keep going. A double click on the title does the same."
     end)
     self.minButton = minBtn
 
@@ -431,51 +485,46 @@ function Window:Build()
     line:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -TITLE_HEIGHT)
     line:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -TITLE_HEIGHT)
 
-    -- Tab column: one flat button per tab, top to bottom.
-    self.navButtons = {}
+    -- The menu.
+    self.navButtons, self.navHeads = {}, {}
     local y = -(TITLE_HEIGHT + 10)
-    for _, tab in ipairs(self:TabList()) do
-        local btn = UI.Button(frame, NAV_WIDTH, NAV_BUTTON_HEIGHT, tab.label)
-        btn:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, y)
-        btn:SetScript("OnClick", function() Window:SelectTab(tab.key) end)
-        self.navButtons[tab.key] = btn
-        y = y - (NAV_BUTTON_HEIGHT + NAV_GAP)
+    for _, tab in ipairs(self:TabList(true)) do
+        if tab.head then
+            y = y - 10
+            self.navHeads[#self.navHeads + 1] = UI.At(UI.Text(frame, tab.head:upper(), nil, UI.MUTED), frame, 20, y)
+            y = y - 20
+        else
+            local btn = NavButton(frame, tab.label)
+            btn:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, y)
+            btn:SetScript("OnClick", function() Window:SelectTab(tab.key) end)
+            self.navButtons[tab.key] = btn
+            y = y - (NAV_BUTTON_HEIGHT + NAV_GAP)
+        end
     end
 
-    -- Move mode, at the foot of the tab column, on every tab.
-    local movePanel = UI.Panel(frame, NAV_WIDTH, MOVE_PANEL_MIN_H)
+    -- Move Mode (Move mode) at the foot of the menu, on every page, with
+    -- the grid under it.
+    local movePanel = UI.Panel(frame, NAV_WIDTH, MOVE_PANEL_H)
     movePanel:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 8, 10)
-    local move = UI.At(UI.Check(movePanel, "Move mode",
-        function() return NS.moveMode end,
-        function(on) NS:SetMoveMode(on) end), movePanel, 10, -10)
-    local moveNote = UI.At(UI.Text(movePanel, "Everything you can move gets a green border and the move cursor. Ends when this window closes.", nil, UI.MUTED, NAV_WIDTH - 20), movePanel, 10, -32)
-    -- The game's font can wrap the note onto more lines than planned, and
-    -- it measures text only once the window is drawn, so the panel is
-    -- sized for four lines and measured again each time the window shows.
-    local function FitMovePanel()
-        local noteH = moveNote.GetStringHeight and moveNote:GetStringHeight() or 0
-        movePanel:SetHeight(math.max(MOVE_PANEL_MIN_H, 32 + math.ceil(noteH) + 10))
-    end
-    FitMovePanel()
-    frame:HookScript("OnShow", FitMovePanel)
-    self.movePanel, self.moveNote = movePanel, moveNote
+    local move = UI.At(UI.Button(movePanel, NAV_WIDTH - 20, 26, "Move Mode", true), movePanel, 10, -10)
+    move:SetScript("OnClick", function() NS:SetMoveMode(not NS.moveMode) end)
+    function move:Refresh() self:SetText(NS.moveMode and "Done moving" or "Move Mode") end
+    UI.Tooltip(move, "Move Mode", "Turns on Move Mode: drag anything NyxStudio shows, or pull its corners to resize it. Done ends it.")
+    self.movePanel = movePanel
     self.moveCheck = move
     NS:OnMoveModeChanged(function() move:Refresh() end)
 
-    -- The grid, above Move mode, on every tab: on or off, and its size.
-    local gridPanel = UI.Panel(frame, NAV_WIDTH, GRID_PANEL_H)
-    gridPanel:SetPoint("BOTTOMLEFT", movePanel, "TOPLEFT", 0, 6)
-    local grid = UI.At(UI.Check(gridPanel, "Grid",
+    local grid = UI.At(UI.Check(movePanel, "Grid",
         function() return NS:IsGridOn() end,
-        function(on) NS:SetGridOn(on) end), gridPanel, 10, -10)
+        function(on) NS:SetGridOn(on) end), movePanel, 10, -48)
     UI.Tooltip(grid, "Grid", "Shows a grid over the whole screen, in teal, violet and lavender, to line things up. Its middle lines cross at the center of the screen. It shows only while this window is open.")
     local sizes = {}
     for _, key in ipairs(NS.GRID_ORDER) do sizes[#sizes + 1] = { value = key, text = NS.GRID_NAMES[key] } end
-    local gridSize = UI.At(UI.Dropdown(gridPanel, GRID_SIZE_MENU_W, sizes,
+    local gridSize = UI.At(UI.Dropdown(movePanel, GRID_SIZE_MENU_W, sizes,
         function() return NS:GridSize() end,
-        function(size) NS:SetGridSize(size) end), gridPanel, NAV_WIDTH - 10 - GRID_SIZE_MENU_W, -8)
+        function(size) NS:SetGridSize(size) end), movePanel, NAV_WIDTH - 10 - GRID_SIZE_MENU_W, -46)
     UI.Tooltip(gridSize, "Grid size", "How far apart the grid's lines are: Small 16, Medium 32 or Large 64 pixels.")
-    self.gridPanel, self.gridCheck, self.gridSize = gridPanel, grid, gridSize
+    self.gridCheck, self.gridSize = grid, gridSize
     frame:HookScript("OnShow", function()
         grid:Refresh()
         gridSize:Refresh()
@@ -526,6 +575,7 @@ function Window:SetMinimized(on)
         self.tag:Show()
     end
     self.minimized = on
+    for _, head in ipairs(self.navHeads) do head:SetShown(not on) end
     self.minButton.bar:SetShown(not on)
     self.minButton.box:SetShown(on)
     -- The top-left corner stays put; the screen's edge keeps the restored
@@ -588,6 +638,18 @@ local function ReportError(err)
     end
 end
 
+-- Marks a page in the menu and remembers it (NyxStudioDB.lastTab): view is
+-- its menu entry, key its tool. A tool calls this when it changes view
+-- itself.
+function Window:MarkNav(view, key)
+    if self.current ~= key then return end
+    self.currentNav = view
+    self.lastView = self.lastView or {}
+    self.lastView[key] = view
+    NS:GetDB().lastTab = view
+    for k, btn in pairs(self.navButtons or {}) do btn:SetSelected(k == view) end
+end
+
 -- Shows the given tab ("hub" when key is not a known tab; "viewer" opens
 -- the viewer used last, see NS:ResolveTab), highlights its
 -- button and saves it as NyxStudioDB.lastTab. A tool tab whose tool was off
@@ -596,10 +658,13 @@ end
 function Window:SelectTab(key)
     if not self.frame then self:Build() end
     key = NS:ResolveTab(key)
-    if not self:IsValidTab(key) then key = "hub" end
+    local nav = type(key) == "string" and self:NavFor(key) or self:NavFor("hub")
+    -- view is the menu entry; key becomes the tool whose page it is.
+    local view = nav.key
+    key = nav.tool or nav.key
     UI.CloseMenu()
     local previous = self.current
-    if previous and previous ~= key then
+    if previous and self.currentNav ~= view then
         local def = NS.tabs[previous]
         if def and type(def.onHide) == "function" then
             local ok, err = pcall(def.onHide, self.pages[previous])
@@ -607,9 +672,7 @@ function Window:SelectTab(key)
         end
     end
     self.current = key
-    NS:GetDB().lastTab = key
-
-    for k, btn in pairs(self.navButtons) do btn:SetSelected(k == key) end
+    self:MarkNav(view, key)
     for _, page in pairs(self.pages) do page:Hide() end
     for _, notice in pairs(self.notices) do notice:Hide() end
 
@@ -624,12 +687,12 @@ function Window:SelectTab(key)
         return
     end
 
-    local label = NS.LabelFor(key)
+    local label = nav.tool and nav.label or NS.LabelFor(key)
     if not WasLoadedOn(key) then
         if NS:IsEnabled(key) then
             self:ShowNotice(key, label, label .. " turns on after /reload.")
         else
-            self:ShowNotice(key, label, label .. " is turned off. Turn it on from the Home tab, then type /reload.")
+            self:ShowNotice(key, label, label .. " is turned off. Turn it on from Home (Turn tools on or off...), then type /reload.")
         end
         return
     end
@@ -641,6 +704,10 @@ function Window:SelectTab(key)
     end
 
     local page = self:GetPage(key)
+    if nav.tool and type(def.view) == "function" then
+        local ok, err = pcall(def.view, view)
+        if not ok then ReportError(err) end
+    end
     if not self.built[key] then
         self.built[key] = true
         local ok, err = pcall(def.build, page)
@@ -654,11 +721,11 @@ function Window:SelectTab(key)
 end
 
 --------------------------------------------------------------------------
--- Home tab
--- The NyxStudio banner; one row per tool (a button that opens its tab,
--- its description and an On checkbox); the everything-at-once panel; and
--- a footer with the version, the last-updated time, NyxNexus and Dev
--- Tools.
+-- Home
+-- What would you like to make? A card per thing (the Nyx HUD's is the big
+-- one), what is on screen now, the everything-at-once settings, and a
+-- footer with the version, the last-updated time and links. Tools are
+-- turned on or off in a small window of their own.
 --------------------------------------------------------------------------
 
 -- Shows a tooltip for a footer button.
@@ -682,68 +749,310 @@ local function FooterTip(btn, title, text, bad)
     end)
 end
 
+local CARD_GAP, CARD_H, HUD_CARD_H = 12, 118, 74
+local CARD_W = math.floor((PAGE_WIDTH - 2 * CARD_GAP) / 3)
+local HOME_LINE_H = 26
+
+-- Creates a card: a flat button with a title and a line of text at its
+-- foot. onClick opens what it makes.
+local function Card(page, x, y, w, h, title, text, onClick)
+    local c = UI.At(CreateFrame("Button", nil, page, "BackdropTemplate"), page, x, y)
+    c:SetSize(w, h)
+    UI.Flat(c, UI.PANEL_BG, UI.PANEL_BORDER)
+    c.title = UI.Text(c, title, "GameFontHighlight")
+    c.title:SetPoint("BOTTOMLEFT", c, "BOTTOMLEFT", 14, 30)
+    c.text = UI.Text(c, text, nil, UI.MUTED, w - 28)
+    c.text:SetPoint("BOTTOMLEFT", c, "BOTTOMLEFT", 14, 12)
+    c.text:SetWordWrap(false)
+    c:SetScript("OnEnter", function(self) pcall(self.SetBackdropBorderColor, self, UI.HoverColor()) end)
+    c:SetScript("OnLeave", function(self) pcall(self.SetBackdropBorderColor, self, unpack(self.border or UI.PANEL_BORDER)) end)
+    c:SetScript("OnClick", onClick)
+    return c
+end
+
+-- Draws a small sample bar on a card, filled with an animated painting.
+local function CardBar(card, fill, r, g, b)
+    local f = UI.At(CreateFrame("Frame", nil, card, "BackdropTemplate"), card, 14, -22)
+    f:SetSize(212, 20)
+    UI.Flat(f, { 0.02, 0.02, 0.03, 1 }, { r, g, b, 1 })
+    local t = f:CreateTexture(nil, "ARTWORK")
+    t:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+    t:SetSize(152, 18)
+    t:SetColorTexture(r, g, b, 1)
+    pcall(NS.AV.ShowFillAnim, t, fill)
+    return f
+end
+
+-- Makes n spell icons in a row on a card, w by h. round masks them.
+local function CardIcons(card, n, x, y, w, h, round)
+    local out = {}
+    for i = 1, n do
+        local t = card:CreateTexture(nil, "ARTWORK")
+        t:SetSize(w, h)
+        t:SetPoint("TOPLEFT", card, "TOPLEFT", x + (i - 1) * (w + 6), y)
+        local cut = 0.08 + (1 - h / w) * 0.42
+        t:SetTexCoord(0.08, 0.92, cut, 1 - cut)
+        if round and card.CreateMaskTexture then
+            local m = card:CreateMaskTexture()
+            m:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+            m:SetAllPoints(t)
+            t:AddMaskTexture(m)
+        end
+        out[i] = t
+    end
+    return out
+end
+
+-- Returns the icons of the first spells in one of the game's Cooldown
+-- Manager lists for the spec in use (0 main cooldowns, 1 utility, 2 buff
+-- icons).
+local function SpecIcons(list, count)
+    local out, seen = {}, {}
+    local cd = NS:Module("cooldowns")
+    local ids = cd and cd.HUD and cd.HUD._CategorySet and cd.HUD._CategorySet(list) or {}
+    for _, id in ipairs(ids) do
+        local ok, info = pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo, id)
+        local spell = ok and type(info) == "table" and info.spellID
+        local okT, tex = pcall(C_Spell.GetSpellTexture, spell or 0)
+        if spell and okT and tex and not seen[tex] then
+            seen[tex] = true
+            out[#out + 1] = tex
+            if #out >= count then break end
+        end
+    end
+    return out
+end
+
+-- Puts icons on a card's icon textures; the game's question mark stands in
+-- for any that are missing.
+local function SetIcons(textures, icons)
+    for i, t in ipairs(textures) do t:SetTexture(icons[i] or 134400) end
+end
+
+-- Opens the window that turns tools on or off.
+function Window:OpenTools()
+    if not self.toolsWindow then
+        local rows = #NS.ModuleOrder
+        local f = NS.AV.UI.FlatWindow("NyxStudioToolsWindow", 640, 78 + rows * 30, "Turn tools on or off")
+        self.toolsWindow = f
+        UI.At(UI.Text(f, "A tool you turn off stops loading after /reload. Nothing you made is deleted.", nil, UI.MUTED), f, 14, -42)
+        self.hubRows = {}
+        for i, m in ipairs(NS.ModuleOrder) do
+            local y = -64 - (i - 1) * 30
+            local check = UI.At(UI.Check(f, m.label,
+                function() return NS:IsEnabled(m.key) end,
+                function(state)
+                    NS:SetEnabled(m.key, state)
+                    NS.Print(m.label .. " will turn " .. (state and "on" or "off") .. " after /reload.")
+                end), f, 14, y)
+            local desc = UI.At(UI.Text(f, m.desc or "", nil, UI.MUTED, 440), f, 186, y - 2)
+            desc:SetWordWrap(false)
+            self.hubRows[m.key] = { desc = desc, check = check }
+        end
+        UI.CloseOnEscape("NyxStudioToolsWindow")
+    end
+    for _, row in pairs(self.hubRows) do row.check:Refresh() end
+    self.toolsWindow:Show()
+end
+
+-- Returns names as one line, the first few of them.
+local function Few(names)
+    if #names <= 3 then return table.concat(names, ", ") end
+    return ("%s, %s and %d more"):format(names[1], names[2], #names - 2)
+end
+
+-- Returns what is on this character's screen: { { key, label, text } },
+-- one line per tool that shows something. What is turned off or set to
+-- another spec is left out.
+function Window:OnScreen()
+    local out = {}
+    local function Add(key, label, text) out[#out + 1] = { key = key, label = label, text = text } end
+    local function Loaded(key) return WasLoadedOn(key) and NS:Module(key) or nil end
+    local cb = Loaded("castbar")
+    if cb and cb.db and cb.db.enabled then Add("castbar", "Cast Bar", "Shown") end
+    local rs = NS:Module("resources")
+    if rs and rs.db and type(rs.db.bars) == "table" then
+        local bars, pips = {}, {}
+        for id, cfg in pairs(rs.db.bars) do
+            if type(cfg) == "table" and cfg.enabled ~= false and NS.AV.ShowWhenLoads(cfg) then
+                local to = cfg.pipStudio and pips or bars
+                to[#to + 1] = cfg.name or ("Bar " .. tostring(id))
+            end
+        end
+        table.sort(bars); table.sort(pips)
+        if #bars > 0 and Loaded("resources") then Add("resources", "Resource Bars", Few(bars)) end
+        if #pips > 0 and Loaded("pips") then Add("pips", "Pip Studio", Few(pips)) end
+    end
+    local cd = Loaded("cooldowns")
+    if cd and cd.Tracker and cd.db then
+        local n = 0
+        for _, id in ipairs(cd.Tracker.GetBarIds()) do
+            local b = cd.Tracker.GetBar(id)
+            if b and b.config and b.config.enabled ~= false and NS.AV.ShowWhenLoads(b.config) then n = n + 1 end
+        end
+        if n > 0 then Add("abilities", "Abilities", n == 1 and "1 tracker" or (n .. " trackers")) end
+        local okB, cfg = pcall(cd.BuffBars.GetConfig)
+        local made = 0
+        if okB and type(cfg) == "table" and cfg.enabled then
+            for id in pairs(cfg.bars or {}) do if cd.BuffBars.IsMade(id) then made = made + 1 end end
+        end
+        if made > 0 then Add("buffs", "Buffs", made == 1 and "1 buff bar" or (made .. " buff bars")) end
+    end
+    local th = Loaded("themes")
+    local pieces = th and th.db and type(th.db.pieces) == "table" and #th.db.pieces or 0
+    if pieces > 0 then Add("themes", "Themes", pieces == 1 and "1 piece" or (pieces .. " pieces")) end
+    return out
+end
+
 -- Creates the Home page's contents.
 function Window:BuildHub(page)
+    UI.At(UI.Text(page, "What would you like to make?", "GameFontHighlightLarge"), page, 0, -4)
+    UI.At(UI.Text(page, "Pick one to start. You can change everything later.", nil, UI.LABEL), page, 0, -28)
     local banner = page:CreateTexture(nil, "ARTWORK")
     banner:SetSize(BANNER_WIDTH, BANNER_HEIGHT)
-    banner:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
+    banner:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, 2)
     pcall(banner.SetTexture, banner, ArtPath("NyxStudio_banner"))
     banner:SetTexCoord(0, 1, 0, BANNER_TEX_BOTTOM)
     self.hubBanner = banner
 
-    -- One row per tool.
-    local rows = #NS.ModuleOrder
-    local list = UI.Panel(page, PAGE_WIDTH, 12 + rows * 36 + 2)
-    UI.At(list, page, 0, -(BANNER_HEIGHT + 10))
-    self.hubRows = {}
-    for i, m in ipairs(NS.ModuleOrder) do
-        local y = -12 - (i - 1) * 36
-        local btn = UI.At(UI.Button(list, 160, 26, UI.Grad(m.label)), list, 12, y)
-        btn:SetScript("OnClick", function() Window:SelectTab(m.key) end)
-        local desc = UI.At(UI.Text(list, m.desc or "", nil, nil, 480), list, 186, y - 8)
-        local check = UI.At(UI.Check(list, "On",
-            function() return NS:IsEnabled(m.key) end,
-            function(state)
-                NS:SetEnabled(m.key, state)
-                NS.Print(m.label .. " will turn " .. (state and "on" or "off") .. " after /reload.")
-            end), list, PAGE_WIDTH - 60, y - 5)
-        self.hubRows[m.key] = { button = btn, desc = desc, check = check }
+    -- The cards.
+    self.homeCards, self.homeArt = {}, {}
+    local art = self.homeArt
+    local function Go(key) return function() Window:SelectTab(key) end end
+    local top = -56
+    local hud = Card(page, 0, top, PAGE_WIDTH, HUD_CARD_H, "A whole HUD", "", Go("nyxhud"))
+    hud.border = UI.SELECTED_BORDER
+    UI.Flat(hud, { 0.05, 0.12, 0.13, 1 }, UI.SELECTED_BORDER)
+    hud.title:ClearAllPoints(); hud.title:SetPoint("TOPLEFT", hud, "TOPLEFT", 268, -20)
+    hud.text:ClearAllPoints(); hud.text:SetPoint("TOPLEFT", hud, "TOPLEFT", 268, -40)
+    hud.text:SetWidth(600)
+    art.hud = CardIcons(hud, 5, 14, -20, 44, 34)
+    local setup = UI.Button(hud, 100, 26, "Set it up", true)
+    setup:SetPoint("RIGHT", hud, "RIGHT", -16, 0)
+    setup:SetScript("OnClick", function()
+        Window:SelectTab("nyxhud")
+        local cd = NS:Module("cooldowns")
+        if WasLoadedOn("cooldowns") and cd and cd.HUD and cd.HUD.OpenGuide then cd.HUD.OpenGuide() end
+    end)
+    self.hudCard, self.hudSetup = hud, setup
+    self.homeCards[1] = hud
+
+    local defs = {
+        { "castbar", "A cast bar", "Replaces the game's bar with your own." },
+        { "resources", "A health or power bar", "Health, mana, energy, rage and more." },
+        { "pips", "Class points as art", "Combo Points, Runes and more, as pips." },
+        { "abilities", "A row of abilities", "Icons that glow when they are ready." },
+        { "buffs", "Your buffs", "Show each buff as a bar or as an icon." },
+        { "themes", "A picture or 3D model", "Crests, banners and glows, anywhere on screen." },
+    }
+    local cards = {}
+    for i, d in ipairs(defs) do
+        local col, row = (i - 1) % 3, math.floor((i - 1) / 3)
+        local c = Card(page, col * (CARD_W + CARD_GAP), top - HUD_CARD_H - CARD_GAP - row * (CARD_H + CARD_GAP), CARD_W, CARD_H, d[2], d[3], Go(d[1]))
+        cards[d[1]] = c
+        self.homeCards[#self.homeCards + 1] = c
+    end
+    CardBar(cards.castbar, "Galaxies", 0.45, 0.5, 0.95)
+    CardBar(cards.resources, "LivingFlame", 0.95, 0.55, 0.25)
+    art.abilities = CardIcons(cards.abilities, 3, 14, -16, 44, 34)
+    art.buffs = CardIcons(cards.buffs, 3, 14, -14, 38, 38, true)
+
+    -- Pip art on two cards: a design for your class, and three others.
+    local gallery = NS:Module("pips") and NS:Module("pips").Gallery
+    local sets = NS:Module("resources") and NS:Module("resources").PipSets
+    art.pips = {}
+    if gallery and gallery.MakeArt and sets then
+        local function Pip(card, i, key, off)
+            local holder = CreateFrame("Frame", nil, card)
+            holder:SetSize(40, 40)
+            holder:SetPoint("TOPLEFT", card, "TOPLEFT", 14 + (i - 1) * 46, -14)
+            local a = gallery.MakeArt(holder, 40, 0)
+            pcall(gallery.Paint, a, sets[key], 0)
+            if off then a.main:SetDesaturated(true); a.main:SetAlpha(0.35) else art.pips[#art.pips + 1] = a end
+        end
+        local class = type(UnitClass) == "function" and select(2, UnitClass("player")) or nil
+        local okS, items = pcall(gallery.ItemsFor, "CLASS", nil, "", class)
+        local mine = okS and items[1] and items[1].key or "OIL_JADELOTUS"
+        for i = 1, 5 do Pip(cards.pips, i, mine, i > 3) end
+        for i, key in ipairs({ "OIL_MOON_FULLMOON", "PAINT_DRUID_BLOOM", "PAINT_EVOKER_EGG" }) do Pip(cards.themes, i, key) end
+        local clock, last = 0, -1
+        page:SetScript("OnUpdate", function(_, elapsed)
+            clock = clock + (elapsed or 0)
+            local f = math.floor(clock * 12)
+            if f == last or NS.AV.FillAnimsStill() then return end
+            last = f
+            for _, a in ipairs(art.pips) do pcall(gallery.Step, a, f) end
+        end)
     end
 
+    -- What is on screen now.
+    local low = top - HUD_CARD_H - 2 * (CARD_H + CARD_GAP) - CARD_GAP - 6
+    local half = math.floor((PAGE_WIDTH - 36) / 2)
+    self.homeTitle = UI.Section(page, "On your screen now", 0, low, half)
+    self.homeLines = {}
+    for i = 1, 6 do
+        local r = UI.At(CreateFrame("Button", nil, page), page, 0, low - 24 - (i - 1) * HOME_LINE_H)
+        r:SetSize(half, HOME_LINE_H - 2)
+        local wash = r:CreateTexture(nil, "BACKGROUND")
+        UI.GradTex(wash, 0.16, 0.02)
+        wash:SetAllPoints()
+        wash:Hide()
+        r.label = UI.Text(r, "", "GameFontHighlightSmall")
+        r.label:SetPoint("LEFT", r, "LEFT", 8, 0)
+        r.note = UI.Text(r, "", nil, UI.MUTED, half - 150, "RIGHT")
+        r.note:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+        r.note:SetWordWrap(false)
+        r:SetScript("OnEnter", function() wash:Show() end)
+        r:SetScript("OnLeave", function() wash:Hide() end)
+        r:SetScript("OnClick", function(self) if self.key then Window:SelectTab(self.key) end end)
+        self.homeLines[i] = r
+    end
+    self.homeEmpty = UI.At(UI.Text(page, "Nothing yet. Pick a card above to make your first.", nil, UI.MUTED), page, 8, low - 30)
+
     -- Everything at once.
-    local quick = UI.Panel(page, PAGE_WIDTH, 112)
-    quick:SetPoint("TOPLEFT", list, "BOTTOMLEFT", 0, -14)
-    UI.Section(quick, "Everything at once", 12, -10, PAGE_WIDTH - 24)
-    local test = UI.At(UI.Button(quick, 150, 24, "Show test values"), quick, 12, -36)
+    local quick = UI.At(CreateFrame("Frame", nil, page), page, half + 36, low)
+    quick:SetSize(half, 190)
+    UI.Section(quick, "Everything at once", 0, 0, half)
+    local test = UI.At(UI.Button(quick, 140, 24, "Show test values"), quick, 0, -26)
     test:SetScript("OnClick", function()
         NS:SetTestMode(not NS.testMode)
         Window:RefreshHub()
     end)
     self.testButton = test
-    -- Developer mode only: empties the developer tables once they are
-    -- written into the addon's files (asks first).
-    local clearDev = UI.At(UI.Button(quick, 190, 24, "Clear all dev edits..."), quick, 486, -36)
-    clearDev:SetScript("OnClick", function() NS.AV.ConfirmClearDevChanges() end)
-    clearDev:SetShown(NS.AV.DevMode())
-    NS.AV.OnDevModeChanged(function() clearDev:SetShown(NS.AV.DevMode()) end)
-    self.clearDevButton = clearDev
-    -- Developer mode only: the Checklist of in-game tests and to do items.
-    local checklist = UI.At(UI.Button(quick, 190, 24, "Checklist"), quick, 486, -70)
-    checklist:SetScript("OnClick", function() if NS.AV.Checklist then NS.AV.Checklist:Toggle() end end)
-    checklist:SetShown(NS.AV.DevMode())
-    NS.AV.OnDevModeChanged(function() checklist:SetShown(NS.AV.DevMode()) end)
-    self.checklistButton = checklist
-    local elv = UI.At(UI.Check(quick, "Match ElvUI appearance (cast bar, resource bars, tracker)",
+    -- The Nyx animated fills move, or hold still on their first frame
+    -- (Shared/Art.lua, AV.FillAnimsStill). Account-wide.
+    UI.At(UI.Text(quick, "Paintings", nil, UI.LABEL), quick, 0, -66)
+    local animate = UI.At(UI.Check(quick, "Let them move",
+        function() return not NS.AV.FillAnimsStill() end,
+        function(on) NS.AV.SetFillAnimsStill(not on) end), quick, 90, -63)
+    UI.Tooltip(animate, "Let them move", "On: the Nyx animated paintings move. Off: each one holds still on its first frame, everywhere it is used.")
+    self.animateCheck = animate
+    UI.At(UI.Text(quick, "ElvUI", nil, UI.LABEL), quick, 0, -92)
+    local elv = UI.At(UI.Check(quick, "Match its appearance",
         function() return NS:MatchElvUI() end,
-        function(on) NS:SetMatchElvUI(on) end), quick, 12, -74)
+        function(on) NS:SetMatchElvUI(on) end), quick, 90, -89)
     -- Its tooltip also shows while it is grayed out.
     pcall(elv.SetMotionScriptsWhileDisabled, elv, true)
-    UI.Tooltip(elv, "Match ElvUI appearance", "Gives the cast bar, resource bars and tracker bars ElvUI's style. Needs ElvUI turned on; without it this is grayed out and does nothing.")
+    UI.Tooltip(elv, "Match ElvUI's appearance", "Gives the cast bar, resource bars and trackers ElvUI's style. Needs ElvUI turned on; without it this is grayed out and does nothing.")
     self.elvCheck = elv
     -- Shown only while ElvUI is not loaded.
-    local elvNote = UI.Text(quick, "ElvUI is not turned on, so this can't be used.", nil, UI.MUTED)
-    elvNote:SetPoint("TOPLEFT", elv, "BOTTOMLEFT", 22, -2)
+    local elvNote = UI.Text(quick, "ElvUI is not turned on.", nil, UI.MUTED)
+    elvNote:SetPoint("LEFT", elv.label, "RIGHT", 12, 0)
     self.elvNote = elvNote
+    UI.At(UI.Text(quick, "Tools", nil, UI.LABEL), quick, 0, -120)
+    local tools = UI.At(UI.Button(quick, 170, 24, "Turn tools on or off..."), quick, 90, -114)
+    tools:SetScript("OnClick", function() Window:OpenTools() end)
+    self.toolsButton = tools
+    -- Developer mode only: empties the developer tables once they are
+    -- written into the addon's files (asks first), and the Checklist.
+    local clearDev = UI.At(UI.Button(quick, 150, 24, "Clear all dev edits..."), quick, 0, -146)
+    clearDev:SetScript("OnClick", function() NS.AV.ConfirmClearDevChanges() end)
+    local checklist = UI.At(UI.Button(quick, 100, 24, "Checklist"), quick, 158, -146)
+    checklist:SetScript("OnClick", function() if NS.AV.Checklist then NS.AV.Checklist:Toggle() end end)
+    local function DevButtons() clearDev:SetShown(NS.AV.DevMode()); checklist:SetShown(NS.AV.DevMode()) end
+    DevButtons()
+    NS.AV.OnDevModeChanged(DevButtons)
+    self.clearDevButton, self.checklistButton = clearDev, checklist
     self.quickPanel = quick
 
     -- Footer, along the bottom of the page.
@@ -778,16 +1087,52 @@ function Window:BuildHub(page)
     FooterTip(nyx, "NyxNexus", function() return "Opens NyxNexus (/nyx), which leads to NyxStudio and NyxKnacks." end)
     self.nyxHubButton = nyx
 
-    local tour = UI.Button(page, 110, 22, "Take the tour")
-    tour:SetPoint("RIGHT", nyx, "LEFT", -8, 0)
+    local tour = UI.At(UI.Button(self.quickPanel, 130, 24, "Take the tour"), self.quickPanel, 148, -26)
     tour:SetScript("OnClick", function() if NyxGuide and NyxGuide.StartTour then NyxGuide:StartTour() end end)
     FooterTip(tour, "Take the tour", function() return "Shows where everything is in NyxStudio (and NyxKnacks, if you have it), step by step. Also /nyx tour." end)
     self.tourButton = tour
+
+    -- The CurseForge page, in a box to copy (requested December 18, 2026:
+    -- the footer links to CurseForge only; no donation links).
+    local cf = UI.Button(page, 100, 22, "CurseForge")
+    cf:SetPoint("RIGHT", nyx, "LEFT", -8, 0)
+    cf:SetScript("OnClick", function()
+        local AV = NS.AV
+        if AV and AV.UI and AV.UI.OpenCopy then
+            AV.UI.OpenCopy("NyxStudio on CurseForge", Window.LINKS[1].url,
+                "Press Ctrl+C to copy the address, then paste it in your web browser. Comments, ideas and bug reports are welcome there.")
+        end
+    end)
+    FooterTip(cf, "CurseForge", function() return "Shows the address of NyxStudio's CurseForge page to copy: updates, comments and bug reports." end)
+    self.curseForgeButton = cf
 end
 
--- Redraws the Home tab checkboxes, buttons and the last-updated line. Runs
--- every time the Home tab is shown.
+-- Redraws what depends on the character: the spell icons, the Nyx HUD
+-- card's words and the list of what is on screen.
+function Window:RefreshHome()
+    local art = self.homeArt
+    local main, buffs = SpecIcons(0, 8), SpecIcons(2, 3)
+    SetIcons(art.hud, main)
+    SetIcons(art.abilities, { main[6] or main[1], main[7] or main[2], main[8] or main[3] })
+    SetIcons(art.buffs, buffs)
+    local cd = NS:Module("cooldowns")
+    local spec
+    if cd and cd.HUD and cd.HUD.CurrentSpec then spec = select(2, cd.HUD.CurrentSpec()) end
+    self.hudCard.text:SetText(("Your cooldowns, defensives and buffs, laid out for %s. Three short pages."):format(spec or "your spec"))
+    local list = self:OnScreen()
+    for i, r in ipairs(self.homeLines) do
+        local e = list[i]
+        r:SetShown(e ~= nil)
+        r.key = e and e.key
+        if e then r.label:SetText(e.label); r.note:SetText(e.text) end
+    end
+    self.homeEmpty:SetShown(#list == 0)
+end
+
+-- Redraws the Home page: its cards, lists, checkboxes and the last-updated
+-- line. Runs every time Home is shown.
 function Window:RefreshHub()
+    if self.homeLines then self:RefreshHome() end
     if self.hubRows then
         for _, row in pairs(self.hubRows) do row.check:Refresh() end
     end
@@ -886,74 +1231,22 @@ end
 
 --------------------------------------------------------------------------
 -- Move mode panel
--- While Move mode is on, a small panel near the top of the screen says
--- so and holds Done (which ends Move mode), the grid for Move mode, and
--- the options tools add (NS:AddMoveOption). Turning Move mode on with the
+-- The panel is Shared/ObjectsPane.lua's. Turning Move mode on with the
 -- window open minimizes the window, as ElvUI steps its window aside; Done
--- opens it full size again when Move mode minimized it. The panel can be
--- dragged by its title.
+-- opens it full size again when Move mode minimized it.
 --------------------------------------------------------------------------
-
-local MOVE_PANEL_W = 300
-
--- Builds the panel. Returns it, hidden.
-function Window:BuildMovePanel()
-    local p = CreateFrame("Frame", "NyxStudioMovePanel", UIParent, "BackdropTemplate")
-    p:SetWidth(MOVE_PANEL_W)
-    p:SetPoint("TOP", UIParent, "TOP", 0, -120)
-    UI.Toplevel(p)
-    p:SetClampedToScreen(true)
-    p:SetMovable(true)
-    p:RegisterForDrag("LeftButton")
-    p:SetScript("OnDragStart", p.StartMoving)
-    p:SetScript("OnDragStop", p.StopMovingOrSizing)
-    UI.StyleWindow(p)
-    UI.At(UI.Text(p, UI.Grad("Move mode"), "GameFontNormal"), p, 12, -10)
-    UI.At(UI.Text(p, "Drag anything in a teal box to move it. Left-click a box to nudge it; right-click opens its settings; Shift + right-click hides the box; Ctrl + right-click resets its place. Drag this panel by its title.", nil, UI.LABEL, MOVE_PANEL_W - 24), p, 12, -30)
-    local y = -96
-    p.checks = {}
-    local grid = UI.At(UI.Check(p, "Grid",
-        function() return NS:IsMoveGridOn() end,
-        function(on) NS:SetMoveGridOn(on) end), p, 12, y)
-    UI.Tooltip(grid, "Grid", "Shows the grid while Move mode is on. Its size is the Grid size in the NyxStudio window.")
-    table.insert(p.checks, grid)
-    local sizes = {}
-    for _, key in ipairs(NS.GRID_ORDER) do sizes[#sizes + 1] = { value = key, text = NS.GRID_NAMES[key] } end
-    p.gridSize = UI.At(UI.Dropdown(p, GRID_SIZE_MENU_W, sizes,
-        function() return NS:GridSize() end,
-        function(size) NS:SetGridSize(size) end), p, MOVE_PANEL_W - 12 - GRID_SIZE_MENU_W, y + 2)
-    for _, opt in ipairs(NS.moveOptions) do
-        y = y - 24
-        local c = UI.At(UI.Check(p, opt.label, opt.get, opt.set), p, 12, y)
-        if opt.tip then UI.Tooltip(c, opt.label, opt.tip) end
-        table.insert(p.checks, c)
-    end
-    y = y - 32
-    local done = UI.Button(p, 100, 22, "Done")
-    done:SetPoint("TOPRIGHT", p, "TOPRIGHT", -12, y)
-    done:SetScript("OnClick", function() NS:SetMoveMode(false) end)
-    UI.Tooltip(done, "Done", "Ends Move mode. Everything stays where you put it.")
-    p.done = done
-    p:SetHeight(-y + 22 + 12)
-    p:Hide()
-    self.moveModePanel = p
-    return p
-end
 
 -- Shows the panel in Move mode, minimizes the window when Move mode
 -- starts with it open, and opens it again when Move mode ends.
 function Window:OnMoveMode(on)
     if on then
-        local p = self.moveModePanel or self:BuildMovePanel()
-        for _, c in ipairs(p.checks) do c:Refresh() end
-        p.gridSize:Refresh()
-        p:Show()
+        if NS.AV and NS.AV.ObjectsPane then NS.AV.ObjectsPane.Update() end
         if self.frame and self.frame:IsShown() and not self.minimized then
             self:SetMinimized(true)
             self.minimizedForMove = true
         end
     else
-        if self.moveModePanel then self.moveModePanel:Hide() end
+        if NS.AV and NS.AV.ObjectsPane then NS.AV.ObjectsPane.Update() end
         if self.minimizedForMove and self.minimized and self.frame and self.frame:IsShown() then
             self:SetMinimized(false)
         end

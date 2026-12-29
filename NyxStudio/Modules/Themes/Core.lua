@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Themes/Core.lua
--- Last updated: November 18, 2026 8:45pm Pacific
+-- Last updated: December 24, 2026 2:44am Pacific
 --
 -- Starts the Themes tool: sets up its saved settings (NyxStudioThemesDB,
 -- per character), builds the saved pieces at login, joins Move mode,
@@ -217,9 +217,9 @@ end
 -- target's size.
 function T.ShiftConfig(cfg, dx, dy)
     local target = AV.ResolveAnchorTarget(cfg)
-    local x, y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight())
+    local x, y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight(), cfg)
     cfg.x, cfg.y = x + (dx or 0), y + (dy or 0)
-    cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x, cfg.y, target:GetWidth(), target:GetHeight())
+    cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x, cfg.y, target:GetWidth(), target:GetHeight(), cfg)
 end
 
 -- How far a copy sits from the piece it was copied from, so both show.
@@ -456,9 +456,61 @@ function T.OnAddonLoaded()
     end
     NS:RegisterMover(function(unlocked)
         T.PieceManager:SetMoveMode(unlocked)
+        T.moveMode = unlocked and true or false
+        T.RefreshGroupBoxes()
         if type(T.OnPieceChanged) == "function" then pcall(T.OnPieceChanged, nil, "move") end
     end, "themes")
     return true
+end
+
+-- In Move mode each group gets the shared group box (Shared/GroupBox.lua):
+-- an outline and a name tab that moves the whole group, with the Nudge
+-- window, Reset position and Ungroup.
+function T.RefreshGroupBoxes()
+    if not (AV.GroupBox and T.db) then return end
+    AV.GroupBox.HideAll("themes:")
+    if not T.moveMode then return end
+    for _, g in ipairs(T.Groups()) do
+        local frames = {}
+        for _, piece in ipairs(T.GroupPieces(g.id)) do frames[#frames + 1] = piece.frame end
+        if #frames > 0 then
+            local gid = g.id
+            AV.GroupBox.Show("themes:" .. tostring(gid), {
+                label = g.name, frames = frames, kind = "Theme pieces",
+                rename = function(name) T.RenameGroup(gid, name); T.RefreshGroupBoxes() end,
+                ungroup = function()
+                    T.Ungroup(gid)
+                    T.RefreshGroupBoxes()
+                    if type(T.OnPieceChanged) == "function" then pcall(T.OnPieceChanged, nil, "group") end
+                end,
+                open = function()
+                    NS:OpenTab("themes")
+                    if T.Tab and T.Tab.SelectGroup then pcall(T.Tab.SelectGroup, T.Tab, gid) end
+                end,
+            })
+        end
+    end
+end
+
+-- Returns a group's box while Move Mode shows it, or nil.
+function T.GroupBox(id)
+    return AV.GroupBox and AV.GroupBox.boxes["themes:" .. tostring(id)]
+end
+
+-- How Move Mode makes a group of pieces.
+if AV.GroupPick then
+    AV.GroupPick.Register("themes", {
+        create = function(ids)
+            local g = T.NewGroup()
+            for _, id in ipairs(ids) do
+                local piece = T.PieceManager:GetPiece(id)
+                if piece then piece.config.groupID = g.id end
+            end
+            T.PruneGroups()
+            T.RefreshGroupBoxes()
+            if type(T.OnPieceChanged) == "function" then pcall(T.OnPieceChanged, nil, "group") end
+        end,
+    })
 end
 
 -- Places every piece again against its anchor target and tells the tab.

@@ -1,5 +1,5 @@
 -- NyxStudio/UI.lua
--- Last updated: December 6, 2026 10:04pm Pacific
+-- Last updated: December 24, 2026 12:29am Pacific
 --
 -- The widget kit every NyxStudio page is built from: the flat dark look
 -- with the aurora gradient, buttons, checkboxes, text boxes, menus, joined
@@ -482,9 +482,12 @@ function UI.Check(parent, label, get, set)
     function box:Refresh()
         if get() then self.mark:Show() else self.mark:Hide() end
     end
+    -- The box redraws even when the setter fails; the error is raised
+    -- again afterwards so it still reaches the error list.
     box:SetScript("OnClick", function(self)
-        set(not get())
+        local ok, err = pcall(set, not get())
         self:Refresh()
+        if not ok then error(err, 0) end
     end)
     box:SetScript("OnEnter", function(self) pcall(self.SetBackdropBorderColor, self, UI.HoverColor()) end)
     box:SetScript("OnLeave", function(self) pcall(self.SetBackdropBorderColor, self, unpack(UI.BUTTON_BORDER)) end)
@@ -577,7 +580,11 @@ end
 -- open list shows at once; the mouse wheel over the list scrolls the
 -- rest, and a thin bar on its right shows where it is.
 -- menuWidth makes the open list wider than the button, for long choices.
+-- The open list also widens to fit its longest choice, up to
+-- UI.MENU_MAX_WIDTH, so no choice is cut off.
 -- A choice with a tip field shows it as a tooltip when pointed at.
+-- opts.placeholder is shown (muted) while the value matches no choice.
+UI.MENU_MAX_WIDTH = 480
 function UI.Dropdown(parent, w, choices, get, set, opts)
     local maxRows = opts and tonumber(opts.maxRows) or nil
     local menuWidth = opts and tonumber(opts.menuWidth) or nil
@@ -602,8 +609,15 @@ function UI.Dropdown(parent, w, choices, get, set, opts)
         for _, c in ipairs(ChoiceList(choices)) do
             if c.value == v then shown = c.text end
         end
+        local placeholder = opts and opts.placeholder
+        if shown == "" and placeholder then
+            self.text:SetText(placeholder)
+            self.text:SetTextColor(UI.MUTED[1], UI.MUTED[2], UI.MUTED[3])
+            return
+        end
         if shown == "" and v ~= nil and type(v) ~= "table" then shown = tostring(v) end
         self.text:SetText(shown)
+        if placeholder then self.text:SetTextColor(1, 1, 1) end
     end
     b:SetScript("OnEnter", function(self) pcall(self.SetBackdropBorderColor, self, UI.HoverColor()) end)
     b:SetScript("OnLeave", function(self) pcall(self.SetBackdropBorderColor, self, unpack(UI.BUTTON_BORDER)) end)
@@ -644,6 +658,20 @@ function UI.Dropdown(parent, w, choices, get, set, opts)
         local shown = (maxRows and #list > maxRows) and maxRows or #list
         local owner = self
         local menuW = math.max(self:GetWidth(), menuWidth or 0)
+        -- Widen to the longest choice (text, its left inset, and room for
+        -- the scroll bar), up to UI.MENU_MAX_WIDTH.
+        if not menu.measure then
+            menu.measure = menu:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            menu.measure:Hide()
+        end
+        local widest = 0
+        for _, c in ipairs(list) do
+            menu.measure:SetText(c.text or "")
+            local m = menu.measure
+            local cw = (m.GetUnboundedStringWidth and m:GetUnboundedStringWidth()) or m:GetStringWidth() or 0
+            if cw > widest then widest = cw end
+        end
+        menuW = math.max(menuW, math.min(UI.MENU_MAX_WIDTH, math.ceil(widest) + 24))
         -- Fills the rows with the choices from offset + 1 on.
         local function fill(offset)
             menu.offset = offset
@@ -838,9 +866,12 @@ end
 -- slider.
 --------------------------------------------------------------------------
 
--- Opens the game's color picker on r, g, b, a. onChange(r, g, b, a) runs
--- while the color changes and with the old color on Cancel.
-function UI.PickColor(r, g, b, a, withAlpha, onChange)
+-- Opens the game's color picker on r, g, b, a, in front of NyxStudio's
+-- windows. onChange(r, g, b, a) runs while the color changes. Cancel runs
+-- onCancel, or onChange with the old color when there is none. The picker
+-- reports its starting color while it opens; that is not a pick, so it
+-- is left out.
+function UI.PickColor(r, g, b, a, withAlpha, onChange, onCancel)
     if not ColorPickerFrame then return end
     local function current()
         local nr, ng, nb = ColorPickerFrame:GetColorRGB()
@@ -854,15 +885,23 @@ function UI.PickColor(r, g, b, a, withAlpha, onChange)
         end
         return nr, ng, nb, na
     end
+    local open = false
     local info = {
         r = r, g = g, b = b, opacity = a, hasOpacity = withAlpha and true or false,
-        swatchFunc = function() onChange(current()) end,
-        opacityFunc = function() onChange(current()) end,
-        cancelFunc = function() onChange(r, g, b, a) end,
+        swatchFunc = function() if open then onChange(current()) end end,
+        opacityFunc = function() if open then onChange(current()) end end,
+        cancelFunc = function() if onCancel then onCancel() else onChange(r, g, b, a) end end,
     }
     if ColorPickerFrame.SetupColorPickerAndShow then
         ColorPickerFrame:SetupColorPickerAndShow(info)
+        if ColorPickerFrame.Raise then pcall(ColorPickerFrame.Raise, ColorPickerFrame) end
     end
+    open = true
+end
+
+-- Returns true while the game's color picker is on screen.
+function UI.PickingColor()
+    return ColorPickerFrame and ColorPickerFrame.IsShown and ColorPickerFrame:IsShown() and true or false
 end
 
 -- Class color on a color square: a right click turns it on or off. get
@@ -882,7 +921,9 @@ end
 
 function UI.Swatch(parent, get, set, withAlpha, opts)
     local holder = CreateFrame("Frame", nil, parent)
-    holder:SetSize(withAlpha and 330 or 124, 20)
+    -- opts.tight: the opacity slider without its word, for a column.
+    local tight = opts and opts.tight
+    holder:SetSize(withAlpha and (tight and 256 or 330) or 124, 20)
     local sw = CreateFrame("Button", nil, holder, "BackdropTemplate")
     sw:SetSize(36, 20)
     sw:SetPoint("LEFT", holder, "LEFT", 0, 0)
@@ -921,8 +962,9 @@ function UI.Swatch(parent, get, set, withAlpha, opts)
     holder.box = box
     if withAlpha then
         local lbl = UI.Text(holder, "Opacity", nil, UI.LABEL)
-        lbl:SetPoint("LEFT", box, "RIGHT", 14, 0)
-        holder.alpha = UI.Slider(holder, 90, 0, 100, 5,
+        lbl:SetPoint("LEFT", box, "RIGHT", tight and 0 or 14, 0)
+        if tight then lbl:SetText("") end
+        holder.alpha = UI.Slider(holder, tight and 66 or 90, 0, 100, 5,
             function() local _, _, _, a = get(); return math.floor((a or 1) * 100 + 0.5) end,
             function(v) local r, g, b, _, cls = get(); set(r, g, b, v / 100, cls) end,
             function(v) return math.floor(v + 0.5) .. "%" end)
@@ -943,6 +985,9 @@ function UI.Swatch(parent, get, set, withAlpha, opts)
         end
         UI.PickColor(r, g, b, a or 1, withAlpha, function(nr, ng, nb, na)
             set(nr, ng, nb, withAlpha and na or a)
+            holder:Refresh()
+        end, function()
+            set(r, g, b, a, cls)
             holder:Refresh()
         end)
     end)
@@ -1042,6 +1087,19 @@ function UI.SubTabs(parent, labels, onSelect, widths)
     base:SetPoint("TOPLEFT", strip, "BOTTOMLEFT", 0, 0)
     base:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
     strip.base = base
+    -- Shows only the tabs listed (indices), side by side; the others hide.
+    function strip:ShowOnly(list)
+        local at = 0
+        for _, b in ipairs(self.buttons) do b:Hide() end
+        for _, i in ipairs(list) do
+            local b = self.buttons[i]
+            b:ClearAllPoints()
+            b:SetPoint("TOPLEFT", self, "TOPLEFT", at, 0)
+            b:Show()
+            at = at + b:GetWidth() + 2
+        end
+        self:SetWidth(math.max(1, at))
+    end
     function strip:Select(i)
         self.current = i
         for j, b in ipairs(self.buttons) do
@@ -1056,6 +1114,30 @@ function UI.SubTabs(parent, labels, onSelect, widths)
         if onSelect then onSelect(i) end
     end
     return strip
+end
+
+-- The same tabs for a choice kept elsewhere: choices is a list of
+-- { value, text }, get returns the chosen value and set(value) runs on a
+-- click. row.buttons[i].value is each one's value; row:Refresh() redraws.
+function UI.PageTabs(parent, choices, get, set)
+    local labels, widths = {}, {}
+    for i, c in ipairs(choices) do
+        labels[i] = c.text
+        widths[i] = math.max(52, 24 + 7 * #c.text)
+    end
+    local quiet = false
+    local row = UI.SubTabs(parent, labels, function(i)
+        if not quiet then set(choices[i].value) end
+    end, widths)
+    for i, b in ipairs(row.buttons) do b.value = choices[i].value end
+    function row:Refresh()
+        local v = get()
+        quiet = true
+        for i, c in ipairs(choices) do if c.value == v then self:Select(i) end end
+        quiet = false
+    end
+    row:Refresh()
+    return row
 end
 
 --------------------------------------------------------------------------
@@ -1156,6 +1238,16 @@ end
 
 function UI.OffShade(frame, on)
     if not frame then return end
+    -- A turned-off piece is a faint ghost in Move mode now (December 20,
+    -- 2026; Shared/UIWidgets.lua AV.UI.HideOffPiece); the "Off" cover is
+    -- kept for a piece with no Objects pane eye.
+    if on and frame.nyxMoverOpts and frame.nyxMoverOpts.shown and NS.AV and NS.AV.UI and NS.AV.UI.HideOffPiece then
+        NS.AV.UI.HideOffPiece(frame, true)
+        on = false
+    elseif not on and frame.nyxMoverOff and NS.AV and NS.AV.UI and NS.AV.UI.HideOffPiece then
+        -- Turned on again, or Move mode over: its own look comes back.
+        NS.AV.UI.HideOffPiece(frame, false, not NS.moveMode)
+    end
     local shade = frame.nyxOffShade
     if not shade then
         if not on then return end

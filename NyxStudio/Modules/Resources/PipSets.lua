@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Resources/PipSets.lua
--- Last updated: December 4, 2026 10:44pm Pacific
+-- Last updated: December 25, 2026 2:40am Pacific
 --
 -- The animated pip art sets. Each set is a picture for a lit pip and one
 -- for an unlit pip, optionally a different picture for each pip slot (Death
@@ -90,10 +90,15 @@ local VARIANTS5 = Numbered("_V", 5)
 Add("DK_UNHOLY", "Fel", "Unholy runes", "DK_Unholy", { slots = RUNES6 })
 Add("DK_FROST", "Frost", "Frost runes", "DK_Frost", { slots = RUNES6 })
 Add("DK_BLOOD", "Blood", "Blood runes", "DK_Blood", { slots = RUNES6 })
-Add("PALADIN_LIGHTSMITH_RUNES", "Holy", "Shield runes", "Paladin_Lightsmith", { slots = RUNES5 })
 Add("PALADIN_TEMPLAR_RUNES", "Holy", "Azure runes", "Paladin_Templar", { slots = RUNES5 })
 Add("PALADIN_HOLY_RUNES", "Holy", "Winged runes", "Paladin_Holy", { slots = RUNES5,
     activate = "NyxPip_Paladin_Holy_ActivateWings" })
+-- Two single-design coded sets brought back (requested December 15, 2026):
+-- Jade Orb, and the arcane rune circle as Arcane Ritual (its key kept, so
+-- groups saved with the painted Arcane Ritual get the new art). Its full
+-- sheet has swirling sparks added and its glow lifted (December 15, 2026).
+Add("MONK_JADEORB", "Jade", "Jade Orb", "Monk_JadeOrb")
+Add("PAINT_MAGE_RUNES", "Arcane", "Arcane Ritual", "Arcane_RuneCircle")
 
 --------------------------------------------------------------------------
 -- Hero talents
@@ -273,7 +278,7 @@ function AR.ShowStillArt(tex, art)
         if not AV.SetTextureAtlas(tex, tostring(art.value)) then return false end
         base = AV.AtlasRect(tostring(art.value))
     else
-        if not pcall(tex.SetTexture, tex, art.value) then return false end
+        if not pcall(tex.SetTexture, tex, NS.AV.NyxFile(art.value)) then return false end
         base = { 0, 1, 0, 1 }
     end
     local crop = art.crop or { 0, 1, 0, 1 }
@@ -286,15 +291,46 @@ end
 -- Lookups
 --------------------------------------------------------------------------
 
--- Returns the set for a key, or nil. (pipArt is no longer used; it is
--- kept so callers need not change.)
-function AR.GetPipSet(key, pipArt)
-    return key and SETS[key] or nil
+-- Archived designs (45 on December 14, 2026, more on December 15) are gone
+-- from the art pack. A bar saved with one shows the closest design that
+-- ships: the first of these whose words are in the saved key, else the last
+-- one. The saved key stays, so the bar gets its own design back if that one
+-- returns.
+local STAND_INS = {
+    { "^PALADIN_", "PALADIN_HOLY_RUNES" }, { "_UNHOLY$", "DK_UNHOLY" }, { "_FROST$", "DK_FROST" }, { "_BLOOD$", "DK_BLOOD" },
+    { "WARLOCK_RITUAL", "PAINT_WARLOCK_FEL" }, { "HORNEDHEARTFEL", "PAINT_WARLOCK_FEL" }, { "INFERNAL", "PAINT_LOOK_FELSKULLHORNS" },
+    { "SOULSKULL", "PAINT_LOOK_HORNEDSKULLCRYSTAL" }, { "SOULCANDLE", "PAINT_WARLOCK_SOUL" }, { "AMETHYST", "PAINT_WARLOCK_SOUL" }, { "VOIDSTAR", "PAINT_LOOK_ARCANESTARVORTEX" },
+    { "STARGLOBE", "PAINT_LOOK_ARCANESTARVORTEX" }, { "PHOENIX", "PAINT_PALADIN_SUNBURST" }, { "PALADIN", "PAINT_PALADIN_SUNBURST" }, { "SUNBURST", "PAINT_PALADIN_SUNBURST" },
+    { "ANVIL", "PAINT_PALADIN_SUNBURST" }, { "HOLYCROSS", "PAINT_PALADIN_SUNBURST" }, { "MOON", "OIL_MOON_FULLMOON" },
+    { "MONK", "PAINT_LOOK_JADEYINYANG" }, { "JADE", "PAINT_LOOK_JADEYINYANG" }, { "GOLDDRAGON", "PAINT_LOOK_BRONZEDRAGONSPIRAL" }, { "DRAGON", "PAINT_LOOK_DRAGONFLAMECOIL" },
+    { "SHAMAN", "PAINT_LOOK_RUNESTONECIRCLE" }, { "STORM", "PAINT_LOOK_RUNESTONECIRCLE" }, { "FROST", "PAINT_LOOK_FROSTSKULLRING" }, { "ICE", "PAINT_LOOK_FROSTSKULLRING" },
+    { "BAT", "PAINT_LOOK_BLOODSKULLRING" }, { "ROSE", "PAINT_ROGUE_BLADE" }, { "ROGUE", "PAINT_ROGUE_BLADE" }, { "BLADE", "PAINT_ROGUE_BLADE" }, { "SMOKE", "PAINT_ROGUE_BLADE" },
+    { "LUNAMOTH", "PAINT_DRUID_BLOOM" }, { "DRUID", "PAINT_DRUID_BLOOM" }, { "FOX", "PAINT_DRUID_CLAWS" }, { "", "PAINT_MAGE_CRYSTAL" },
+}
+
+-- Returns the key of the design shown for a saved key: itself while it
+-- ships, its stand-in when it's an archived one, else nil.
+function AR.ShownPipSetKey(key)
+    if type(key) ~= "string" then return nil end
+    if SETS[key] then return key end
+    if not (key:find("^PAINT_") or key:find("^OIL_") or key:find("^PALADIN_") or key:find("^DK_")) then return nil end
+    for _, s in ipairs(STAND_INS) do
+        if key:find(s[1]) and SETS[s[2]] then return s[2] end
+    end
+    return nil
 end
 
--- Returns true when key can be saved as a bar's set: a listed set.
+-- Returns the set a key shows, or nil. (pipArt is no longer used; it is
+-- kept so callers need not change.)
+function AR.GetPipSet(key, pipArt)
+    local k = AR.ShownPipSetKey(key)
+    return k and SETS[k] or nil
+end
+
+-- Returns true when key can be saved as a bar's set: a listed set, or an
+-- archived one with a stand-in.
 function AR.ValidPipSetKey(key)
-    return key ~= nil and SETS[key] ~= nil
+    return AR.ShownPipSetKey(key) ~= nil
 end
 
 -- Returns true when cfg is a pip art bar: a bar drawn as pips with a pip
@@ -392,6 +428,13 @@ local function AddFlip(key, class, label, base, opts)
     ORDER[#ORDER + 1] = key
 end
 
+-- Adds a painted set the galleries never list, for a designed HUD that
+-- names it itself (Modules/SpecHUD).
+function AR.AddUnlistedSet(key, label, base)
+    AddFlip(key, "", label, base)
+    ORDER[#ORDER] = nil
+end
+
 -- Overcharge (a second round of points on the same pips): where each
 -- slice's cells start on the _Overcharge sheet.
 AR.OVERCHARGE_A_IDLE, AR.OVERCHARGE_A_FULL = 0, 10
@@ -433,127 +476,85 @@ end
 AR.AddFlipSet = AddFlip
 
 --------------------------------------------------------------------------
--- Themes
--- Since November 30, 2026 pips are named for their look and listed by
--- theme, not by class. Each set
--- has a main theme and may have a second (it is listed under both), a
--- "suits" list of classes (kept in the data, not shown) and, for the rune
--- sets, isSet (a different design on each pip). The painted sheets are
--- traced versions of the hand-painted art, under its file names.
+-- Themes and classes
+-- Reworked December 14, 2026 after the painted pip review: 36 painted
+-- sets (35 kept, renamed, and Ring of Frost, made to match Ring of Blood),
+-- 45 archived to the project's _Shelf folder. Each set has a list of
+-- themes (any number, none allowed) and a list of the classes it suits
+-- (class file names such as "DEATHKNIGHT"). The Pip art menu lists a set
+-- under each of its themes and can show just the player's class.
+-- set.theme and set.theme2 stay as the first two themes, and set.class as
+-- the heading the menu shows. isSet marks a rune set (a design on each
+-- pip).
 --------------------------------------------------------------------------
 
-AR.PIP_THEMES = { "Fire", "Fel", "Void", "Arcane", "Holy", "Frost", "Storm", "Nature", "Jade", "Blood", "Time", "Shadow and Steel" }
+AR.PIP_THEMES = { "Fire", "Fel", "Void & Shadow", "Arcane", "Holy", "Frost", "Nature", "Jade", "Unholy", "Blood", "Cloak & Dagger", "Dragonflights" }
 -- The heading the game's still pictures are listed under.
 AR.GAME_ART_THEME = "Game art"
+-- What a class file name reads as, for a set with classes but no theme.
+AR.PIP_CLASS_NAMES = {
+    DEATHKNIGHT = "Death Knight", DEMONHUNTER = "Demon Hunter", DRUID = "Druid", EVOKER = "Evoker", HUNTER = "Hunter",
+    MAGE = "Mage", MONK = "Monk", PALADIN = "Paladin", PRIEST = "Priest", ROGUE = "Rogue", SHAMAN = "Shaman",
+    WARLOCK = "Warlock", WARRIOR = "Warrior",
+}
 
--- Sets a set's themes and suits hint.
-local function Theme(key, theme, theme2, suits)
+-- Sets a set's themes and classes.
+local function Theme(key, themes, classes)
     local set = SETS[key]
-    set.theme, set.theme2, set.suits, set.class = theme, theme2, suits, theme
+    set.themes, set.classes = themes or {}, classes or {}
+    set.theme, set.theme2 = set.themes[1], set.themes[2]
+    -- The menu heading: the first theme, else the first class.
+    set.class = set.theme or AR.PIP_CLASS_NAMES[set.classes[1] or ""] or set.class
     set.isSet = type(set.lit) == "table" or nil
 end
 
--- Adds a painted set and its themes. opts as AddFlip.
-local function Paint(key, label, theme, theme2, suits, base, opts)
-    AddFlip(key, theme, label, base, opts)
-    Theme(key, theme, theme2, suits)
+-- Adds a painted set with its themes and classes. opts as AddFlip.
+local function Paint(key, label, themes, classes, base, opts)
+    AddFlip(key, themes[1] or "", label, base, opts)
+    Theme(key, themes, classes)
 end
 
--- Fire
-Paint("PAINT_WARLOCK_RITUAL", "Ritual Crystal", "Fire", "Fel", "Warlock", "Warlock_RitualCrystal")
-Paint("PAINT_LOOK_INFERNALSPADESIGIL", "Infernal Spade Sigil", "Fire", nil, "Mage, Warlock, Evoker", "Painted_InfernalSpadeSigil")
-Paint("PAINT_LOOK_EMBERRUNESTONE", "Ember Rune Stone", "Fire", nil, "Mage, Warlock, Evoker", "Painted_EmberRuneStone")
-Paint("PAINT_LOOK_DRAGONFLAMECOIL", "Dragon Flame Coil", "Fire", nil, "Mage, Warlock, Evoker", "Painted_DragonFlameCoil")
+-- The coded rune sets.
+Theme("DK_UNHOLY", { "Unholy" }, { "DEATHKNIGHT" })
+Theme("DK_FROST", { "Frost" }, { "DEATHKNIGHT" })
+Theme("DK_BLOOD", { "Blood" }, { "DEATHKNIGHT" })
+Theme("MONK_JADEORB", { "Jade" }, { "MONK" })
+Theme("PAINT_MAGE_RUNES", { "Arcane" }, { "MAGE" })
+Theme("PALADIN_TEMPLAR_RUNES", { "Holy" }, { "PALADIN" })
+Theme("PALADIN_HOLY_RUNES", { "Holy" }, { "PALADIN" })
 
--- Fel
-Theme("DK_UNHOLY", "Fel", nil, "Death Knight")
-Paint("PAINT_DK_DEATHBRINGER_UNHOLY", "Scythe Runestone (Unholy)", "Fel", nil, "Death Knight", "DK_Deathbringer_Unholy")
-Paint("PAINT_DK_RIDER_UNHOLY", "Horse Runestone (Unholy)", "Fel", nil, "Death Knight", "DK_Rider_Unholy")
-Paint("PAINT_DK_SANLAYN_UNHOLY", "Winged Gem (Unholy)", "Fel", nil, "Death Knight", "DK_Sanlayn_Unholy")
-Paint("PAINT_WARLOCK_FEL", "Fel Crystal", "Fel", nil, "Warlock, Demon Hunter", "Warlock_FelCrystal")
-Paint("PAINT_LOOK_HORNEDHEARTFEL", "Horned Heart Fel", "Fel", "Void", "Demon Hunter, Warlock", "Painted_HornedHeartFel", { pair = true })
-Paint("PAINT_LOOK_FELSKULLHORNS", "Fel Skull Horns", "Fel", nil, "Demon Hunter, Warlock", "Painted_FelSkullHorns")
-Paint("PAINT_LOOK_FELCRESCENTFLAME", "Fel Crescent Flame", "Fel", nil, "Demon Hunter, Warlock", "Painted_FelCrescentFlame")
-
--- Void
-Paint("PAINT_WARLOCK_SOUL", "Soul Crystal", "Void", nil, "Warlock", "Warlock_SoulCrystal")
-Paint("PAINT_LOOK_HORNEDSKULLCRYSTAL", "Horned Skull Crystal", "Void", nil, "Priest, Warlock, Demon Hunter", "Painted_HornedSkullCrystal")
-Paint("PAINT_LOOK_SOULSKULLWARD", "Soul Skull Ward", "Void", nil, "Priest, Warlock, Demon Hunter", "Painted_SoulSkullWard")
-Paint("PAINT_LOOK_SILVERHEARTAMETHYST", "Silver Heart Amethyst", "Void", "Shadow and Steel", "Demon Hunter, Priest, Warlock", "Painted_SilverHeartAmethyst")
-Paint("PAINT_LOOK_VOIDSTARCOMPASS", "Void Star Compass", "Void", nil, "Priest, Warlock, Demon Hunter", "Painted_VoidStarCompass")
-
--- Arcane
-Paint("PAINT_MAGE_CRYSTAL", "Arcane Crystal", "Arcane", nil, "Mage", "Mage_ArcaneCrystal")
-Paint("PAINT_MAGE_RUNES", "Arcane Runes", "Arcane", nil, "Mage", "Mage_ArcaneRunes")
-Paint("PAINT_LOOK_ARCANESTARVORTEX", "Arcane Star Vortex", "Arcane", "Frost", "Mage, Priest", "Painted_ArcaneStarVortex")
-
--- Holy
-Theme("PALADIN_LIGHTSMITH_RUNES", "Holy", nil, "Paladin")
-Theme("PALADIN_TEMPLAR_RUNES", "Holy", nil, "Paladin")
-Theme("PALADIN_HOLY_RUNES", "Holy", nil, "Paladin")
-Paint("PAINT_PALADIN_SUNBURST", "Sunburst", "Holy", nil, "Paladin, Priest", "Paladin_HeraldSunburst")
-Paint("PAINT_PALADIN_SUN", "Radiant Sun", "Holy", nil, "Paladin, Priest", "Paladin_HeraldSun")
-Paint("PAINT_PALADIN_SHIELD", "Forged Shield", "Holy", nil, "Paladin, Warrior", "Paladin_LightsmithShield")
-Paint("PAINT_LOOK_MOONSUNCOMPASS", "Moon Sun Compass", "Holy", nil, "Priest, Druid (Balance), Paladin", "Painted_MoonSunCompass")
-Paint("PAINT_LOOK_ANVILHAMMERFORGE", "Anvil Hammer Forge", "Holy", "Fire", "Paladin, Warrior", "Painted_AnvilHammerForge")
-Paint("PAINT_LOOK_HOLYCROSSCREST", "Holy Cross Crest", "Holy", nil, "Paladin, Priest", "Painted_HolyCrossCrest")
-Paint("PAINT_LOOK_WINGEDSUNBURST", "Winged Sunburst", "Holy", nil, "Paladin, Priest", "Painted_WingedSunburst")
-
--- Frost
-Theme("DK_FROST", "Frost", nil, "Death Knight")
-Paint("PAINT_DK_DEATHBRINGER_FROST", "Scythe Runestone (Frost)", "Frost", nil, "Death Knight", "DK_Deathbringer_Frost")
-Paint("PAINT_DK_RIDER_FROST", "Horse Runestone (Frost)", "Frost", nil, "Death Knight", "DK_Rider_Frost")
-Paint("PAINT_DK_SANLAYN_FROST", "Winged Gem (Frost)", "Frost", nil, "Death Knight", "DK_Sanlayn_Frost")
-Paint("PAINT_LOOK_FROSTSHARD", "Frost Shard", "Frost", nil, "Death Knight, Mage", "Painted_FrostShard")
-Paint("PAINT_LOOK_FROSTFIRETALON", "Frostfire Talon", "Frost", "Fire", "Mage, Evoker", "Painted_FrostfireTalon")
-
--- Storm
-Paint("PAINT_SHAMAN_ORB", "Storm Orb", "Storm", nil, "Shaman, Evoker", "Shaman_StormOrb", { overcharge = true })
-Paint("PAINT_SHAMAN_WINDBOLT", "Wind Bolt", "Storm", nil, "Shaman, Evoker", "Shaman_WindBolt", { overcharge = true })
-Paint("PAINT_SHAMAN_CLOUD", "Storm Cloud", "Storm", nil, "Shaman, Evoker", "Shaman_StormCloud", { overcharge = true })
-Paint("PAINT_SHAMAN_VORTEX", "Storm Vortex", "Storm", "Frost", "Shaman, Evoker", "Shaman_StormVortex", { overcharge = true })
-Paint("PAINT_LOOK_STORMSWIRLRING", "Storm Swirl Ring", "Storm", nil, "Shaman, Evoker", "Painted_StormSwirlRing", { pair = true, overcharge = true })
-Paint("PAINT_LOOK_STORMFEATHER", "Storm Feather", "Storm", nil, "Shaman, Druid (Balance), Hunter", "Painted_StormFeather", { pair = true, overcharge = true })
-Paint("PAINT_LOOK_RUNESTONECIRCLE", "Rune Stone Circle", "Storm", "Frost", "Shaman, Mage, Death Knight", "Painted_RuneStoneCircle", { overcharge = true })
-
--- Nature
-Paint("PAINT_SHAMAN_TOTEMFACE", "Totem Face", "Nature", nil, "Shaman", "Shaman_TotemFace", { overcharge = true })
-Paint("PAINT_DRUID_BLOOM", "Bloom", "Nature", nil, "Druid, Evoker (Preservation)", "Druid_Bloom")
-Paint("PAINT_DRUID_CLAWS", "Ember Claws", "Nature", "Fire", "Druid (Feral)", "Druid_EmberClaws", { overcharge = true })
-Paint("PAINT_LOOK_TOTEMMASK", "Totem Mask", "Nature", "Storm", "Shaman, Monk", "Painted_TotemMask", { pair = true, overcharge = true })
-Paint("PAINT_LOOK_THORNLEAF", "Thorn Leaf", "Nature", nil, "Druid, Monk", "Painted_ThornLeaf", { pair = true })
-
--- Jade
-Paint("PAINT_MONK_DRAGON", "Gold Dragon", "Jade", nil, "Monk, Evoker", "Monk_GoldDragon")
-Paint("PAINT_LOOK_JADEPAWRING", "Jade Paw Ring", "Jade", nil, "Monk", "Painted_JadePawRing")
-Paint("PAINT_LOOK_JADEDRAGONMIRROR", "Jade Dragon Mirror", "Jade", nil, "Monk, Evoker", "Painted_JadeDragonMirror", { pair = true })
-Paint("PAINT_LOOK_JADEYINYANG", "Jade Yin Yang", "Jade", nil, "Monk", "Painted_JadeYinYang", { pair = true })
-Paint("PAINT_LOOK_JADESCALEVORTEX", "Jade Scale Vortex", "Jade", nil, "Monk", "Painted_JadeScaleVortex")
-Paint("PAINT_LOOK_SPECTRALSTEEDRING", "Spectral Steed Ring", "Jade", nil, "Monk, Death Knight", "Painted_SpectralSteedRing")
-Paint("PAINT_MONK_JADE", "Jade Orb", "Jade", nil, "Monk", "Monk_JadeOrb")
-
--- Blood
-Theme("DK_BLOOD", "Blood", nil, "Death Knight")
-Paint("PAINT_DK_DEATHBRINGER_BLOOD", "Scythe Runestone (Blood)", "Blood", nil, "Death Knight", "DK_Deathbringer_Blood")
-Paint("PAINT_DK_RIDER_BLOOD", "Horse Runestone (Blood)", "Blood", nil, "Death Knight", "DK_Rider_Blood")
-Paint("PAINT_DK_SANLAYN_BLOOD", "Winged Gem (Blood)", "Blood", nil, "Death Knight", "DK_Sanlayn_Blood")
-Paint("PAINT_LOOK_SPADECREST", "Spade Crest", "Blood", "Shadow and Steel", "Rogue", "Painted_SpadeCrest", { pair = true })
-Paint("PAINT_LOOK_CROSSEDSABRES", "Crossed Sabres", "Blood", "Shadow and Steel", "Rogue, Warrior", "Painted_CrossedSabres", { pair = true })
-Paint("PAINT_LOOK_BLOODSKULLRING", "Blood Skull Ring", "Blood", nil, "Death Knight, Warlock", "Painted_BloodSkullRing")
-Paint("PAINT_LOOK_CRIMSONBATRING", "Crimson Bat Ring", "Blood", nil, "Death Knight, Warlock", "Painted_CrimsonBatRing")
-
--- Time
-Paint("PAINT_EVOKER_EGG", "Time Sand Egg", "Time", nil, "Evoker", "Evoker_ChronowardenEgg")
-Paint("PAINT_LOOK_BRONZEDRAGONSPIRAL", "Bronze Dragon Spiral", "Time", nil, "Evoker, Monk", "Painted_BronzeDragonSpiral")
-
--- Shadow and Steel
-Paint("PAINT_ROGUE_VIAL", "Poison Vial", "Shadow and Steel", "Fel", "Rogue", "Rogue_DeathstalkerVial", { charged = true })
-Paint("PAINT_ROGUE_SMOKE", "Smoke Dagger", "Shadow and Steel", nil, "Rogue, Demon Hunter", "Rogue_TricksterSmoke", { charged = true })
-Paint("PAINT_ROGUE_SKULL", "Skull Crest", "Shadow and Steel", "Fel", "Rogue, Demon Hunter", "Rogue_DeathstalkerSkull")
-Paint("PAINT_ROGUE_BLADE", "Smoke Blade", "Shadow and Steel", "Void", "Rogue, Demon Hunter", "Rogue_TricksterBlade")
-Paint("PAINT_LOOK_SPIRITFOXFACE", "Spirit Fox Face", "Shadow and Steel", "Arcane", "Druid, Rogue, Monk", "Painted_SpiritFoxFace", { pair = true })
-Paint("PAINT_LOOK_CRESCENTBLADES", "Crescent Blades", "Shadow and Steel", "Blood", "Rogue, Demon Hunter", "Painted_CrescentBlades")
-Paint("PAINT_ROGUE_COIN", "Skull Coin", "Shadow and Steel", nil, "Rogue", "Rogue_FateboundCoin")
+-- The painted sets (the oil paintings by Hespera are the OIL_ keys).
+Paint("PAINT_LOOK_EMBERRUNESTONE", "Burning Runestone", { "Fire" }, { "SHAMAN" }, "Painted_EmberRuneStone")
+Paint("PAINT_LOOK_DRAGONFLAMECOIL", "Coil of Flame", { "Fire", "Dragonflights" }, { "EVOKER" }, "Painted_DragonFlameCoil")
+Paint("PAINT_WARLOCK_FEL", "The Fel Crystal", { "Fel" }, { "WARLOCK" }, "Warlock_FelCrystal")
+Paint("PAINT_LOOK_FELSKULLHORNS", "Portal to Fel", { "Fel" }, { "WARLOCK", "DEMONHUNTER" }, "Painted_FelSkullHorns")
+Paint("PAINT_LOOK_FELCRESCENTFLAME", "Fel Crescent Flame", { "Fel", "Void & Shadow" }, { "DEMONHUNTER", "WARLOCK" }, "Painted_FelCrescentFlame")
+Paint("PAINT_WARLOCK_SOUL", "The Dark Crystal", { "Void & Shadow" }, { "WARLOCK" }, "Warlock_SoulCrystal")
+Paint("PAINT_LOOK_HORNEDSKULLCRYSTAL", "Portal to the Abyss", { "Void & Shadow" }, { "WARLOCK", "DEMONHUNTER" }, "Painted_HornedSkullCrystal")
+Paint("PAINT_MAGE_CRYSTAL", "Arcane Crystal", { "Arcane" }, { "MAGE" }, "Mage_ArcaneCrystal")
+Paint("PAINT_LOOK_ARCANESTARVORTEX", "Vortex", { "Arcane" }, { "MAGE" }, "Painted_ArcaneStarVortex")
+Paint("PAINT_PALADIN_SUNBURST", "Sacred Flame", { "Holy" }, { "PALADIN" }, "Paladin_HeraldSunburst")
+Paint("PAINT_LOOK_FROSTFIRETALON", "Fire & Ice", { "Fire", "Frost" }, { "MAGE" }, "Painted_FrostfireTalon")
+Paint("PAINT_LOOK_RUNESTONECIRCLE", "Shocking Runestone", { "Nature" }, { "SHAMAN" }, "Painted_RuneStoneCircle", { overcharge = true })
+Paint("PAINT_SHAMAN_TOTEMFACE", "Can't Read My Totem Face", {}, { "SHAMAN" }, "Shaman_TotemFace", { overcharge = true })
+Paint("PAINT_DRUID_BLOOM", "Wildbloom", { "Nature" }, { "DRUID" }, "Druid_Bloom")
+Paint("PAINT_DRUID_CLAWS", "Wildclaw", { "Nature" }, { "DRUID" }, "Druid_EmberClaws", { overcharge = true })
+Paint("PAINT_LOOK_THORNLEAF", "Emerald Thorn", { "Nature", "Dragonflights" }, { "EVOKER" }, "Painted_ThornLeaf", { pair = true })
+Paint("PAINT_LOOK_JADEYINYANG", "Jade Harmony", { "Jade" }, { "MONK" }, "Painted_JadeYinYang", { pair = true })
+Paint("OIL_JADELOTUS", "Lotus Bloom", { "Nature", "Jade" }, { "MONK" }, "Oil_JadeLotus")
+Paint("PAINT_LOOK_JADESCALEVORTEX", "Emerald Scale", { "Dragonflights" }, { "EVOKER" }, "Painted_JadeScaleVortex")
+Paint("PAINT_EVOKER_EGG", "Sands of Time", { "Dragonflights" }, { "EVOKER" }, "Evoker_ChronowardenEgg")
+Paint("PAINT_LOOK_BRONZEDRAGONSPIRAL", "Bronze Scale", { "Dragonflights" }, { "EVOKER" }, "Painted_BronzeDragonSpiral")
+Paint("PAINT_LOOK_SPECTRALSTEEDRING", "Ring of Undeath", { "Unholy" }, { "DEATHKNIGHT" }, "Painted_SpectralSteedRing")
+Paint("PAINT_LOOK_BLOODSKULLRING", "Ring of Blood", { "Blood" }, { "DEATHKNIGHT" }, "Painted_BloodSkullRing")
+Paint("PAINT_LOOK_FROSTSKULLRING", "Ring of Frost", { "Frost" }, { "DEATHKNIGHT" }, "Painted_FrostSkullRing")
+Paint("PAINT_LOOK_SPADECREST", "Dead Man's Hand", { "Blood", "Cloak & Dagger" }, { "ROGUE" }, "Painted_SpadeCrest", { pair = true })
+Paint("PAINT_LOOK_CROSSEDSABRES", "Corsair's Oath", { "Cloak & Dagger" }, { "ROGUE" }, "Painted_CrossedSabres", { pair = true })
+Paint("PAINT_ROGUE_VIAL", "Poison Vial", { "Cloak & Dagger" }, { "ROGUE" }, "Rogue_DeathstalkerVial", { charged = true })
+Paint("PAINT_ROGUE_SKULL", "Pick Your Poison", { "Cloak & Dagger" }, { "ROGUE" }, "Rogue_DeathstalkerSkull")
+Paint("PAINT_ROGUE_BLADE", "Twilight Edge", { "Cloak & Dagger", "Void & Shadow" }, { "ROGUE" }, "Rogue_TricksterBlade")
+Paint("PAINT_ROGUE_COIN", "Heads or Tails", { "Cloak & Dagger" }, { "ROGUE" }, "Rogue_FateboundCoin")
+Paint("OIL_MOON_FULLMOON", "Full Moon", { "Nature" }, { "DRUID" }, "Oil_Moon_FullMoon")
 
 -- Every set not given a theme above (the game's still pictures, and
 -- flagged ones in developer mode) is listed under its own heading inside
@@ -565,12 +566,13 @@ do
     for i, t in ipairs(AR.PIP_THEMES) do rank[t] = i end
     local themed, rest = {}, {}
     for _, key in ipairs(ORDER) do
-        if SETS[key].theme then themed[#themed + 1] = key else rest[#rest + 1] = key end
+        local st = SETS[key]
+        if st.theme or (st.classes and #st.classes > 0) then themed[#themed + 1] = key else rest[#rest + 1] = key end
     end
     local pos = {}
     for i, key in ipairs(themed) do pos[key] = i end
     table.sort(themed, function(a, b)
-        local ra, rb = rank[SETS[a].theme] or 99, rank[SETS[b].theme] or 99
+        local ra, rb = rank[SETS[a].theme] or 98, rank[SETS[b].theme] or 98
         if ra ~= rb then return ra < rb end
         return pos[a] < pos[b]
     end)
@@ -579,21 +581,63 @@ do
     for _, key in ipairs(rest) do ORDER[#ORDER + 1] = key end
 end
 
--- Returns true when set belongs under filter: a theme name (main or
--- second theme), "SETS" (a design per pip), "GAME" (the game's still
--- pictures) or nil / "ALL" (everything).
+-- Returns true when set belongs under filter: a theme name (any of its
+-- themes), "CLASS" (the sets that suit the player's class), "CLASS:<file
+-- name>" (the sets that suit that class), "SETS" (a
+-- design per pip), "GAME" (the game's still pictures) or nil / "ALL"
+-- (everything).
 function AR.PipSetInFilter(set, filter)
     if not set then return false end
     if filter == nil or filter == "ALL" then return true end
     if filter == "SETS" then return set.isSet == true end
     if filter == "GAME" then return set.still == true end
-    return set.theme == filter or set.theme2 == filter
+    if filter == "CLASS" then return AR.PipSetSuitsClass(set, AR.PlayerClassFile()) end
+    if type(filter) == "string" and filter:sub(1, 6) == "CLASS:" then return AR.PipSetSuitsClass(set, filter:sub(7)) end
+    for _, t in ipairs(set.themes or { set.theme, set.theme2 }) do
+        if t == filter then return true end
+    end
+    return false
 end
 
--- Returns the Theme filter menu's choices.
+-- Returns the player's class file name ("DEATHKNIGHT"), or nil.
+function AR.PlayerClassFile()
+    if type(UnitClass) ~= "function" then return nil end
+    local ok, _, file = pcall(UnitClass, "player")
+    return ok and file or nil
+end
+
+-- Returns true when set suits class (a class file name).
+function AR.PipSetSuitsClass(set, class)
+    if not (set and class and set.classes) then return false end
+    for _, c in ipairs(set.classes) do if c == class then return true end end
+    return false
+end
+
+-- The classes in the browse menu's order.
+AR.PIP_CLASS_ORDER = { "DEATHKNIGHT", "DEMONHUNTER", "DRUID", "EVOKER", "HUNTER", "MAGE", "MONK", "PALADIN", "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR" }
+
+-- Returns true when any set suits class.
+local function ClassHasSets(class)
+    for _, key in ipairs(ORDER) do
+        if AR.PipSetSuitsClass(SETS[key], class) then return true end
+    end
+    return false
+end
+
+-- Returns the browse menu's choices. Requested December 14, 2026: class is
+-- the main way to browse. Everything (the player's class first), the
+-- player's class alone, each class that has sets, then the themes, Sets
+-- and Game art.
 function AR.PipThemeChoices()
-    local list = { { value = "ALL", text = "All themes" } }
-    for _, t in ipairs(AR.PIP_THEMES) do list[#list + 1] = { value = t, text = t } end
+    local mine = AR.PIP_CLASS_NAMES[AR.PlayerClassFile() or ""]
+    local list = {
+        { value = "ALL", text = mine and ("Everything (" .. mine .. " first)") or "Everything" },
+        { value = "CLASS", text = mine and ("My class: " .. mine) or "My class" },
+    }
+    for _, c in ipairs(AR.PIP_CLASS_ORDER) do
+        if ClassHasSets(c) then list[#list + 1] = { value = "CLASS:" .. c, text = "Class: " .. AR.PIP_CLASS_NAMES[c] } end
+    end
+    for _, t in ipairs(AR.PIP_THEMES) do list[#list + 1] = { value = t, text = "Theme: " .. t } end
     list[#list + 1] = { value = "SETS", text = "Sets (a design on each pip)" }
     list[#list + 1] = { value = "GAME", text = AR.GAME_ART_THEME }
     return list
@@ -618,7 +662,8 @@ end
 
 -- Returns the full texture path of a sheet name.
 function AR.PipSheetPath(name)
-    return name and (AR.PIP_ART_FOLDER .. name) or nil
+    -- As a .blp where it ships as one (AV.NyxFile).
+    return name and NS.AV.NyxFile(AR.PIP_ART_FOLDER .. name) or nil
 end
 
 -- Returns the texture coordinates of frame f (0 based) of a sheet.
@@ -628,11 +673,53 @@ function AR.PipFrameCoords(f)
     return col / cols, (col + 1) / cols, row / rows, (row + 1) / rows
 end
 
--- Returns the looping frame shown at time t (seconds). Every pip of every
--- bar shows the same frame, so a bar's pips move together.
+-- Returns the looping frame shown at time t (seconds). With Pip timing
+-- Together every pip of a bar shows the same frame; Ripple and Loose give
+-- each pip its own time (AR.PipTimeOffset).
 function AR.PipLoopFrame(t)
     local s = AR.PIP_SHEET
     return math.floor((t or 0) * s.fps) % s.frames
+end
+
+-- Pip timing (Pip Studio, Pip Art): how the pips' looping animations line
+-- up. TOGETHER: all on the same frame. RIPPLE: each pip a little behind
+-- the one before, so a wave runs along the group. LOOSE: each pip a small,
+-- steady offset of its own, so they look unsynced but never jitter.
+AR.PIP_TIMINGS = {
+    { value = "TOGETHER", text = "Together" },
+    { value = "RIPPLE", text = "Ripple" },
+    { value = "LOOSE", text = "Loose" },
+}
+-- Ripple: seconds each pip runs behind the one before it.
+AR.PIP_RIPPLE_STEP = 0.12
+-- Loose: the largest offset, as a share of one loop.
+AR.PIP_LOOSE_SPREAD = 0.6
+
+-- Returns how many whole loops have run by time t (seconds).
+function AR.PipLoopCount(t)
+    local s = AR.PIP_SHEET
+    return math.floor((t or 0) * s.fps / s.frames)
+end
+
+-- Returns a pip config's timing: TOGETHER, RIPPLE or LOOSE.
+function AR.PipTiming(pip)
+    local t = type(pip) == "table" and pip.timing
+    if t == "RIPPLE" or t == "LOOSE" then return t end
+    return "TOGETHER"
+end
+
+-- Returns how many seconds pip i (1 based) runs behind the bar's clock for
+-- a timing. Loose uses a fixed spread (the golden ratio sequence), so each
+-- pip keeps the same offset every time and neighbors never match.
+function AR.PipTimeOffset(timing, i)
+    i = tonumber(i) or 1
+    if timing == "RIPPLE" then return (i - 1) * AR.PIP_RIPPLE_STEP end
+    if timing == "LOOSE" then
+        local loop = AR.PIP_SHEET.frames / AR.PIP_SHEET.fps
+        local share = (i * 0.6180339887) % 1
+        return share * AR.PIP_LOOSE_SPREAD * loop
+    end
+    return 0
 end
 
 -- Returns a set's art size scale, kept within its limits.
@@ -694,10 +781,15 @@ end
 -- chosen now, so the menu still shows it).
 function AR.PipSetChoices(filter, keep)
     local list = { { value = "NONE", text = "None" } }
-    for _, key in ipairs(ORDER) do
-        local set = SETS[key]
-        if AR.PipSetInFilter(set, filter) or key == keep then
-            list[#list + 1] = { value = key, text = AR.PipSetText(set), tip = AR.PipSetTip(set) }
+    -- The player's class sets come first, then the rest in menu order.
+    local mine = AR.PlayerClassFile()
+    for pass = 1, 2 do
+        for _, key in ipairs(ORDER) do
+            local set = SETS[key]
+            local first = mine ~= nil and AR.PipSetSuitsClass(set, mine)
+            if (pass == 1) == first and (AR.PipSetInFilter(set, filter) or key == keep) then
+                list[#list + 1] = { value = key, text = AR.PipSetText(set), tip = AR.PipSetTip(set) }
+            end
         end
     end
     return list

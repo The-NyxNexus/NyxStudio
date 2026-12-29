@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Pips/Guide.lua
--- Last updated: December 5, 2026 10:51pm Pacific
+-- Last updated: December 29, 2026 10:55am Pacific
 --
 -- Pip Studio's guided setup: a small window that walks through making
 -- pips for a resource that counts in points. It opens from + New on the
@@ -47,7 +47,7 @@ end
 
 AP.STYLES = {
     { key = "ICON", title = "Icon style", text = "Each point is its own picture, full or empty, in any shape you like: a row, an arch, a circle, or placed by hand." },
-    { key = "BLIZZARD", title = "Blizzard style", text = "The game's own pips, rebuilt so they take every Pip Studio setting: any size, any shape, a backing." },
+    { key = "BLIZZARD", title = "Blizzard style", text = "The game's own pips, rebuilt so they take every Pip Studio setting: any size, any shape, layers." },
 }
 
 -- Where pip art comes from. filter(set) picks the sets listed.
@@ -71,10 +71,15 @@ function AP.SetsFor(sourceKey)
     for _, s in ipairs(AP.ART_SOURCES) do if s.key == sourceKey then src = s end end
     local out = {}
     if not (src and src.filter) then return out end
-    for _, key in ipairs(AR.PipSetOrder) do
-        local set = AR.PipSets[key]
-        if set and src.filter(set) then
-            out[#out + 1] = { value = key, text = AR.PipSetText(set), tip = AR.PipSetTip(set) }
+    -- The player's class sets come first (requested December 14, 2026).
+    local mine = AR.PlayerClassFile and AR.PlayerClassFile()
+    for pass = 1, 2 do
+        for _, key in ipairs(AR.PipSetOrder) do
+            local set = AR.PipSets[key]
+            local first = mine ~= nil and AR.PipSetSuitsClass(set, mine)
+            if set and src.filter(set) and (pass == 1) == first then
+                out[#out + 1] = { value = key, text = AR.PipSetText(set), tip = AR.PipSetTip(set) }
+            end
         end
     end
     return out
@@ -82,7 +87,7 @@ end
 
 -- The art the guide starts on for a resource (the first in the list for
 -- any other).
-AP.GUIDE_DEFAULT_SET = { MAELSTROM_WEAPON = "PAINT_LOOK_RUNESTONECIRCLE", SOUL_FRAGMENTS = "PAINT_WARLOCK_SOUL" }
+AP.GUIDE_DEFAULT_SET = { MAELSTROM_WEAPON = "PAINT_LOOK_RUNESTONECIRCLE", SOUL_FRAGMENTS = "PAINT_WARLOCK_SOUL", BONE_SHIELD = "PAINT_LOOK_FROSTSKULLRING" }
 
 -- Returns the set the guide starts on for a resource and an art source.
 function AP.GuideStartSet(resource, sourceKey)
@@ -538,7 +543,7 @@ function Guide:Refresh()
         end
         for _, c in ipairs(self.styleCards) do c:SetPicked(c.choice.key == st.style) end
     elseif s == "art" then
-        self.sub:SetText("Step 2 of 3. Pick where the pip art comes from, then the art. You can change it later on the Pip Art sub-tab.")
+        self.sub:SetText("Step 2 of 3. Pick where the pip art comes from, then the art. You can change it later on the Pips tab.")
         local sets = AP.SetsFor(st.source)
         local src
         for i, r in ipairs(self.sourceRows) do
@@ -600,7 +605,7 @@ function Guide:Refresh()
     elseif s == "shape" then
         self.sub:SetText((st.style == "BLIZZARD" and "Step 2 of 2" or "Step 3 of 3") .. ". Pick a shape. A shape re-spaces itself if a talent gives you another point.")
         for i, b in ipairs(self.shapeButtons) do b:SetSelected(AP.SHAPES[i].value == st.shape) end
-        self.shapeText:SetText("Finish makes the pip group and opens it in Pip Studio, where you can set its size, spacing and backing. To put it where you want it on screen, tick Move mode and drag it.")
+        self.shapeText:SetText("Finish makes the pip group and opens it in Pip Studio, where you can set its size and spacing and add layers. To put it where you want it, click Place it on screen.")
         DrawSample(self.shapeSample, "guideshape", self:GroupSample(), n, 3)
     end
 end

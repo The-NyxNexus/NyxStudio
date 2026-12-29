@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Themes/Piece.lua
--- Last updated: December 4, 2026 11:33pm Pacific
+-- Last updated: December 24, 2026 9:58pm Pacific
 --
 -- One piece of the Themes tool: a frame on screen that shows a flat
 -- texture or atlas image (sized, rotated, tinted, flipped) or a 3D model
@@ -173,17 +173,6 @@ function T.CreatePiece(id, config)
     editBG:SetAllPoints(frame)
     editBG:SetColorTexture(1, 1, 1, 0.08)
     self.editBG = editBG
-    -- The green edge that marks the piece in Move mode, like every other
-    -- movable thing NyxStudio puts on screen.
-    local edge = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    edge:SetAllPoints(frame)
-    edge:SetFrameLevel(frame:GetFrameLevel() + 20)
-    if edge.SetBackdrop then
-        edge:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 2 })
-        edge:SetBackdropBorderColor(AV.UI.MOVER_TEAL[1], AV.UI.MOVER_TEAL[2], AV.UI.MOVER_TEAL[3], 0.5)
-    end
-    edge:Hide()
-    self.moveEdge = edge
 
     local nameLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     nameLabel:SetPoint("BOTTOM", frame, "TOP", 0, 2)
@@ -193,17 +182,23 @@ function T.CreatePiece(id, config)
     frame:EnableMouse(false)
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", function(f)
+        if AV.MoveMode and AV.MoveMode.TakeDrag(f) then return end
         if not self:IsUnlocked() then return end
         -- Where the drag starts, so the rest of the piece's group can be
         -- moved by the same distance when it ends.
         local cx, cy = f:GetCenter()
         self.dragFrom = cx and { cx, cy } or nil
         f:StartMoving()
+        AV.Snap.Begin(f)
     end)
     frame:SetScript("OnDragStop", function(f)
+        if AV.MoveMode and AV.MoveMode.DropDrag(f) then return end
         f:StopMovingOrSizing()
+        -- Snapping (Shared/Snap.lua) may move it and attach it first.
+        AV.Snap.Before(f, self.config)
         self:SaveDraggedPosition()
     end)
+    AV.Snap.Register(frame, function() return self.config end)
     -- The move pointer shows over a piece that can be dragged.
     AV.UI.AttachMoveCursor(frame, function() return self:IsUnlocked() end)
 
@@ -244,6 +239,7 @@ function Piece:SaveDraggedPosition()
         T.MoveGroup(group.id, cx - from[1], cy - from[2], self)
     end
     if type(T.OnPieceMoved) == "function" then pcall(T.OnPieceMoved, self) end
+    if T.RefreshGroupBoxes then T.RefreshGroupBoxes() end
 end
 
 --------------------------------------------------------------------------
@@ -288,7 +284,7 @@ function Piece:ApplySource()
             tex:SetTexCoord(c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8])
         end
     else
-        ok = pcall(tex.SetTexture, tex, src.value)
+        ok = pcall(tex.SetTexture, tex, AV.NyxFile(src.value))
         if ok then
             -- A crop that is not valid is fixed in the saved settings.
             local tc, changed = AV.SanitizeCrop(src.texCoords)
@@ -433,12 +429,13 @@ function Piece:ApplyTransform()
     T.ApplyMatchedSize(cfg, target)
 
     frame:SetSize(cfg.width or 256, cfg.height or 128)
-    frame:ClearAllPoints()
-    cfg.x, cfg.y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight())
+    cfg.x, cfg.y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight(), cfg)
 
-    frame:SetPoint(cfg.point or "CENTER", target, cfg.relativePoint or "CENTER", cfg.x, cfg.y)
+    AV.PlaceOnTarget(frame, cfg, target, ('The theme piece "%s"'):format(cfg.name or ""))
     frame:SetFrameStrata(cfg.strata or "BACKGROUND")
-    frame:SetFrameLevel(cfg.frameLevel or 0)
+    -- In Move Mode above the layer that starts a selection box, which has
+    -- the lowest place (Shared/MoveMode.lua).
+    frame:SetFrameLevel((cfg.frameLevel or 0) + (self:IsUnlocked() and 2 or 0))
 
     local src = cfg.source or {}
     if src.kind == "MODEL" then
@@ -448,7 +445,12 @@ function Piece:ApplyTransform()
         end
         return
     end
+    self:PaintTexture()
+end
 
+-- Turns and colors a flat piece's texture.
+function Piece:PaintTexture()
+    local cfg = self.config
     -- Rotation turns the coordinates ApplyFlip kept (AV.RotateTexCoords),
     -- so a crop or an atlas's own rectangle stays; it starts from them
     -- each time, so applying it again never adds up.
@@ -468,6 +470,15 @@ function Piece:ApplyTransform()
     -- Greyscale (cfg.greyscale) drains the art's own colors, so the tint
     -- colors it evenly.
     pcall(tex.SetDesaturated, tex, cfg.greyscale == true)
+end
+
+-- Draws a flat piece's picture on texture tex the way the piece shows it
+-- (the big picture on the Art tab).
+function T.PaintPiece(tex, cfg)
+    local p = setmetatable({ config = cfg, texture = tex, ClearModel = function() end }, { __index = Piece })
+    p:ApplySource()
+    p:ApplyFlip()
+    p:PaintTexture()
 end
 
 -- Returns true while the piece can be dragged: only while Move mode is
@@ -543,13 +554,59 @@ function Piece:ApplyLock()
     local frame = self.frame
     frame:EnableMouse(unlocked)
     frame:SetMovable(unlocked)
+    frame:SetFrameLevel((self.config.frameLevel or 0) + (unlocked and 2 or 0))
     -- The Move mode plate shows the name in the middle, so the label
     -- above the piece stays hidden.
     self.editBG:SetShown(unlocked)
     self.nameLabel:Hide()
-    if self.moveEdge then self.moveEdge:SetShown(unlocked) end
     local id = self.id
+    local piece = self
     AV.UI.ShowMoverPlate(frame, unlocked, self.config.name or ("Piece " .. tostring(id)), {
+        -- What Move Mode can do with it (Shared/MoveMode.lua).
+        key = "thm:" .. tostring(id),
+        kind = "Theme pieces",
+        -- The other pieces of its group come along when it is dragged.
+        together = function()
+            local g = T.GroupByID and T.GroupByID(piece.config.groupID)
+            if not g or g.moveTogether == false then return { frame } end
+            local out = {}
+            for _, p in ipairs(T.GroupPieces(g.id)) do out[#out + 1] = p.frame end
+            return out
+        end,
+        size = {
+            get = function() return frame:GetWidth(), frame:GetHeight() end,
+            set = function(w, h)
+                local cfg = piece.config
+                -- Pulling a handle ends "Size with what it's snapped to".
+                cfg.matchWidth, cfg.matchHeight = nil, nil
+                cfg.width = math.floor(math.max(4, math.min(2048, w)) + 0.5)
+                cfg.height = math.floor(math.max(4, math.min(2048, h)) + 0.5)
+                piece:ApplyTransform()
+            end,
+            done = function()
+                piece:ApplyAll()
+                if type(T.OnPieceMoved) == "function" then pcall(T.OnPieceMoved, piece) end
+            end,
+        },
+        remove = function()
+            local tab = T.Tab
+            if tab and tab.DeletePiece and tab.built then tab:DeletePiece(id) else T.DeletePiece(id) end
+            T.RefreshGroupBoxes()
+            if type(T.OnPieceChanged) == "function" then pcall(T.OnPieceChanged, nil, "delete") end
+        end,
+        shown = {
+            get = function() return piece.config.enabled ~= false end,
+            set = function(on)
+                if T.Tab and T.Tab.SetPieceShown then T.Tab:SetPieceShown(id, on)
+                else piece.config.enabled = on and true or false; piece:ApplyAll() end
+            end,
+        },
+        rename = function(name)
+            piece.config.name = name
+            if type(T.OnPieceChanged) == "function" then pcall(T.OnPieceChanged, piece, "name") end
+            if T.Tab and T.Tab.RefreshAll then pcall(T.Tab.RefreshAll, T.Tab) end
+            return name
+        end,
         open = function()
             NS:OpenTab("themes")
             if T.Tab and T.Tab.Select then pcall(T.Tab.Select, T.Tab, id) end

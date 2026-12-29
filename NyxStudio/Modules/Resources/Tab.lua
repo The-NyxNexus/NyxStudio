@@ -1,13 +1,16 @@
 -- NyxStudio/Modules/Resources/Tab.lua
--- Last updated: December 6, 2026 10:04pm Pacific
+-- Last updated: December 24, 2026 9:51pm Pacific
 --
 -- The Resource Bars tab: the list of bars on the left and an editor for
--- the chosen bar on the right, with sub-tabs in the order every tool
--- uses: Basics, Size & Position, Colors, Icon & Ring, Text & Spark, Frame
--- & Fill, 3D Model and Visibility. Edits go to a draft copy of the bar's
+-- the chosen bar on the right, with one row of tabs in the order every
+-- tool uses (UI revamp, December 24, 2026): Basics (what it shows, size,
+-- place, group), Fill (picture, colors, what is behind it, the big
+-- cooldown), Frame (frame and backing), Icon, Text, Effects (3D model)
+-- and Visibility. Pictures are art rows, picked in the gallery window
+-- (Shared/ArtDesigner.lua). Edits go to a draft copy of the bar's
 -- settings, which is written to the bar a moment after each change
--- (Tab:QueueLive); Undo changes puts the bar back as it was when it was
--- chosen.
+-- (Tab:QueueLive): there is no Save and no Undo. Presets... at the foot
+-- keeps, loads, imports and exports appearances.
 
 local ADDON_NAME, NS = ...
 local AV = NS.AV
@@ -29,7 +32,8 @@ local PAGE_H = NS.PAGE_HEIGHT or 588
 local LIST_W = 260
 local EDIT_X = 272
 local EDIT_W = PAGE_W - EDIT_X
-local PANEL_H = PAGE_H - 124 - 32
+local STRIP_Y, PANEL_Y = -110, -138
+local PANEL_H = PAGE_H + PANEL_Y - 32
 local INNER_W = EDIT_W - 28
 local ROW_STEP = 28
 -- How far a group's bars are indented under its row in the list.
@@ -37,12 +41,13 @@ local GROUP_INDENT = 14
 local LIST_TOP = 32
 
 -- The live preview box, right of the Name, Shown and Locked row.
-local LIVE_X, LIVE_Y, LIVE_W, LIVE_H = EDIT_X + 356, -30, EDIT_W - 356, 60
+local LIVE_X, LIVE_Y, LIVE_W, LIVE_H = EDIT_X + 330, -30, EDIT_W - 330, 48
 
 -- The sub-tabs, in the order every tool uses.
-local SUB_TABS = { "Basics", "Size & Position", "Colors", "Icon & Ring", "Text & Spark", "Frame & Fill", "3D Model", "Visibility", "Group" }
-local SUB_WIDTHS = { 60, 108, 60, 90, 94, 96, 80, 80, 60 }
-Tab.SUB = { basics = 1, place = 2, colors = 3, icon = 4, text = 5, frame = 6, model = 7, showWhen = 8, group = 9 }
+local SUB_TABS = { "Basics", "Fill", "Liquid", "Frame", "Layers", "Icon", "Text", "Effects", "Visibility" }
+local SUB_WIDTHS = { 72, 52, 68, 68, 70, 56, 56, 74, 84 }
+-- Which tab each part is on.
+Tab.SUB = { basics = 1, place = 1, group = 1, colors = 2, boost = 2, fill = 2, liquid = 3, frame = 4, layers = 5, icon = 6, text = 7, model = 8, showWhen = 9 }
 -- The two columns the shared panels sit in.
 local COL_LX, COL_LW = 14, 360
 local COL_RX = COL_LX + COL_LW + 20
@@ -70,6 +75,16 @@ local SPARK_SIZE_CHOICES = {
     { value = "LARGE", text = "Large" },
 }
 
+local LIQUID_SHAPES = {
+    { value = "BAR", text = "Bar" },
+    { value = "ROUND", text = "Round" },
+}
+-- The liquid's settings; normal is the choice a bar starts with.
+local LIQUID_STYLES = { normal = "NORMAL", { value = "NORMAL", text = "Normal" }, { value = "FLAT", text = "Flat" } }
+local LIQUID_TEXTURES = { normal = "SWIRLS", { value = "SWIRLS", text = "Swirls" }, { value = "SMOOTH", text = "Smooth" } }
+local LIQUID_THICK = { normal = "NORMAL", { value = "WATERY", text = "Watery" }, { value = "NORMAL", text = "Normal" }, { value = "THICK", text = "Thick" } }
+local LIQUID_GLOWS = { normal = "SOFT", { value = "OFF", text = "Off" }, { value = "SOFT", text = "Soft" }, { value = "STRONG", text = "Strong" } }
+
 local ORIENTATION_CHOICES = {
     { value = "HORIZONTAL", text = "Horizontal" },
     { value = "VERTICAL", text = "Vertical" },
@@ -87,6 +102,7 @@ local GROWTH_TEXT = {
 }
 
 local GRADIENT_DIRS = { { value = "HORIZONTAL", text = "Horizontal" }, { value = "VERTICAL", text = "Vertical" } }
+local MOTION_CHOICES = { { value = "GLIDE", text = "Smooth" }, { value = "JUMP", text = "Instant" }, { value = "DRAIN", text = "Drain" } }
 local FILL_MODE_CHOICES = {
     { value = "NONE", text = "Static" },
     { value = "REVEAL", text = "Reveal" },
@@ -190,7 +206,7 @@ end
 
 -- Puts a preset's look (AV.LOOK_FIELDS.resources) into the chosen bar's
 -- draft. Its name, resource, place, attach target, lock and Shown are
--- kept; it is written to the bar at once, Undo changes undoes it.
+-- kept; it is written to the bar at once.
 function Tab:LoadLook(look)
     local d = self.draft
     if not d then return end
@@ -201,21 +217,10 @@ function Tab:LoadLook(look)
 end
 
 -- Remembers which of the player's presets the editor came from (name, or
--- nil), so Update Preset can save over it; shows Update Preset.
+-- nil), so Presets..., Update can save over it.
 function Tab:SetLoadedPreset(name)
     self.loadedPreset = name
-    self:SyncUpdatePreset()
 end
-
--- Shows Update Preset while a preset of the player's is loaded and still
--- saved.
-function Tab:SyncUpdatePreset()
-    if not self.applyBar then return end
-    local name = self.loadedPreset
-    self.applyBar:SetUpdateShown(name ~= nil and AV.UserPresets("resources")[name] ~= nil, name)
-end
--- A preset deleted (or saved) from the preset windows updates the button.
-if AV.OnUserPresetsChanged then AV.OnUserPresetsChanged(function() Tab:SyncUpdatePreset() end) end
 
 -- Saves the draft over the loaded preset of the player's.
 function Tab:UpdateLoadedPreset()
@@ -244,26 +249,26 @@ function Tab:RefreshAll()
     if not self.draft then return end
     UI.Refresh(self.controls)
     for _, e in ipairs(self.artEditors or {}) do UI.Refresh(e.controls) end
-    self:SyncUpdatePreset()
     self:RefreshDynamic()
 end
 
 -- Redraws the parts that depend on several settings at once: notes,
--- labels, the previews, the presets and the Frame & Fill sub-tab.
+-- labels, the previews, the presets and the art rows.
 function Tab:RefreshDynamic()
     local d = self.draft
     if not d or not self.built then return end
     local width = d.width
     AV.FixBorderSettings(d)
     if d.width ~= width then UI.Refresh(self.controls) end
+    self:SyncAnimShape()
     self:RefreshBasics()
     self:RefreshPlace()
     self:RefreshColors()
     self:RefreshModel()
     for _, e in ipairs(self.artEditors) do e:RefreshState() end
     self:RefreshArtTab()
-    self:RefreshPipTab()
     self:RefreshBadge()
+    self:RefreshBoost()
     self:RefreshLivePreview()
 end
 
@@ -358,7 +363,7 @@ function Tab:WriteDraft(live)
     -- The nudge values are pixels against the target's current size; they
     -- are stored as a share of that size, the same way a drag stores them.
     local target = AV.ResolveNamedFrame(d.anchorFrameName) or UIParent
-    d.xFrac, d.yFrac = AV.DeriveFracOffset(d.x or 0, d.y or 0, target:GetWidth(), target:GetHeight())
+    d.xFrac, d.yFrac = AV.DeriveFracOffset(d.x or 0, d.y or 0, target:GetWidth(), target:GetHeight(), d)
     local modelChanged = AV.ModelChanged(d.model, cfg.model) and d.model and d.model.kind ~= "NONE"
     UI.CopyInto(cfg, d)
     AR.Try("apply the bar's settings", AR.ApplyConfig, self.selectedId)
@@ -377,7 +382,7 @@ function Tab:WriteDraft(live)
             if bar and bar.ReloadModel then bar:ReloadModel() end
         end)
     end
-    -- Undo changes now goes back to here.
+    -- What Tab:Revert goes back to.
     self.snapshot = UI.Copy(cfg)
     if cfg.id then self.undoPoints[cfg.id] = self.snapshot end
     -- The draft starts again from what was saved, keeping the art editors'
@@ -390,7 +395,8 @@ function Tab:WriteDraft(live)
     end)
 end
 
--- Points Undo changes goes back to, by bar id: each bar's settings when
+-- What Tab:Revert goes back to, by bar id (no button uses it since the UI
+-- revamp; the tests do): each bar's settings when
 -- it was first chosen this session, or at its last Save. Choosing
 -- another bar, or closing the window, does not move them.
 Tab.undoPoints = Tab.undoPoints or {}
@@ -415,7 +421,7 @@ function Tab:UseUndoPoint()
     self.snapshot = self.undoPoints[cfg.id]
 end
 
--- Undo changes: puts the bar back as it was at its last Save (or when it
+-- Puts the bar back as it was at its last Tab:Apply (or when it
 -- was first chosen this session) and loads that into the editor.
 function Tab:Revert()
     self.liveToken = (self.liveToken or 0) + 1
@@ -477,7 +483,7 @@ end
 function AR.OnBarMoved(bar, what)
     local d = Tab.draft
     if not d or bar.config.id ~= Tab.selectedId then return end
-    for _, k in ipairs({ "point", "relativePoint", "x", "y", "xFrac", "yFrac" }) do d[k] = bar.config[k] end
+    for _, k in ipairs({ "anchorFrameName", "snapped", "point", "relativePoint", "x", "y", "xFrac", "yFrac" }) do d[k] = bar.config[k] end
     -- Resizing a pip art bar or moving one of its pips in Move mode
     -- changes its size and pip layout too ("resize").
     local pa = bar.config.pipArt
@@ -515,7 +521,7 @@ end
 
 -- Returns how many list rows fit in the list panel.
 local function VisibleRows()
-    return math.floor((PAGE_H - 34 - LIST_TOP - 94) / ROW_STEP)
+    return math.floor((PAGE_H - 34 - LIST_TOP - 96) / ROW_STEP)
 end
 
 -- Returns the list's entries in order: a group's row, then its bars
@@ -525,7 +531,7 @@ function Tab:ListEntries()
     local out, seen = {}, {}
     for _, bar in ipairs(AR.BarManager and AR.BarManager:GetOrderedBars() or {}) do
         local gid = bar.config.groupId
-        if AR.IsPipGroup(bar.config) then
+        if AR.IsPipGroup(bar.config) or not AR.db.bars[bar.config.id] then
             -- Pip Studio's groups are listed on its own tab.
         elseif gid and AR.GetGroup(gid) then
             if not seen[gid] then
@@ -579,6 +585,9 @@ function Tab:RefreshList()
                 local note = label ~= name and label or nil
                 -- In a group, the name says enough.
                 if e.indent then note = nil end
+                if AR.Library and #AR.Library.OtherUsers(cfg.libraryId) > 0 then note = "shared" end
+                -- So does a bar that shows only on other specs.
+                if shown and AR.LoadsNow and not AR.LoadsNow(cfg) then note = "other specs" end
                 -- A bar that is turned off says so beside its name.
                 if not shown then note = note and (note .. ", off") or "off" end
                 row:SetData(name, note)
@@ -622,17 +631,16 @@ function Tab:FlushLive()
 end
 
 function Tab:Select(id)
+    AV.ArtWindow:Close(true)
     self:FlushLive()
     self.selectedGroup = nil
     if id ~= self.selectedId then
         self.loadedPreset = nil
         if self.presetButtons then self.presetButtons:SetLastLoaded(nil) end
-        self:SyncUpdatePreset()
-    end
+        end
     self.selectedId = id
     UI.CloseMenu()
     self:LoadDraft()
-    -- What Undo changes goes back to.
     self:UseUndoPoint()
     self.liveKey = self.draft and AR.Serialize(self.draft) or nil
     self:RefreshList()
@@ -650,6 +658,46 @@ function Tab:ShowEditor()
         if group then self:RefreshGroupEditor() end
     end
     self.noBar:SetShown(not has and not group)
+    self:RefreshShared()
+end
+
+-- The line under the name: who else uses this bar, and the button that
+-- makes a copy for the spec in use.
+function Tab:RefreshShared()
+    if not self.sharedNote then return end
+    local cfg = SavedConfig()
+    local text, shared = "", false
+    if cfg and AR.Library then text, shared = AR.Library.SharedNote(cfg) end
+    self.sharedNote:SetText(text)
+    local specID = AR.CurrentSpecID and AR.CurrentSpecID()
+    self.copyForSpec:SetShown(shared and specID ~= nil)
+    if specID then self.copyForSpec:SetText("Make a copy for " .. (AR.SpecInfo(specID))) end
+end
+
+-- Asks, then runs fn: for anything that replaces the chosen bar's whole
+-- appearance (a preset, an import, another bar's appearance), since there
+-- is no Undo. Names the characters a shared bar changes for. what is the
+-- question.
+function Tab:AskReplace(what, fn)
+    local cfg = SavedConfig()
+    if not cfg then return end
+    local others = AR.Library and AR.Library.OtherUsers(cfg.libraryId) or {}
+    local text = what .. " The appearance it has now is replaced"
+        .. (#others > 0 and (", on " .. AV.JoinNames(others) .. " too") or "") .. ". Save it as a preset first to keep it."
+    AV.UI.Confirm("NYXSTUDIO_RESOURCES_REPLACE", text, "Replace it", fn)
+end
+
+-- "Make a copy for (spec)": see AR.CopyForSpec.
+function Tab:CopyForSpec()
+    self:FlushLive()
+    local from = SavedConfig()
+    if not from then return end
+    local was = from.name
+    local id = AR.CopyForSpec(from.id)
+    if not id then return end
+    self:DropUndoPoints()
+    self:Select(id)
+    NS.Print(("made %s, your own to change. It takes the place of %s on this spec."):format(AR.db.bars[id].name, was or "the shared bar"))
 end
 
 -- Chooses a group: the group editor shows it.
@@ -681,8 +729,8 @@ local function GroupChoices()
 end
 
 -- Builds the Group sub-tab into c.
-function Tab:BuildGroupTab(c)
-    UI.Section(c, "Group", 14, -12, INNER_W)
+function Tab:BuildGroupTab(c, w)
+    UI.Section(c, "Group", 14, -12, w)
     self.groupMenu = UI.Dropdown(c, 200, GroupChoices, function()
         local cfg = SavedConfig()
         return cfg and cfg.groupId or 0
@@ -691,7 +739,7 @@ function Tab:BuildGroupTab(c)
         if not id then return end
         if v == -1 then
             AV.UI.NamePrompt:Open({ title = "New group", text = "Group " .. ((AR.db.nextGroupId or 0) + 1),
-                note = "The bar goes in the new group. Put other bars in it from their own Group sub-tab.",
+                note = "The bar goes in the new group. Put other bars in it from their own Basics tab.",
                 onSave = function(name)
                     AR.NewGroup(name, { id })
                     if Tab.draft then Tab.draft.groupId = AR.db.bars[id].groupId end
@@ -704,11 +752,11 @@ function Tab:BuildGroupTab(c)
         Tab:RefreshList()
         Tab:RefreshGroupTab()
     end)
-    RowC(c, -38, "In group", self.groupMenu)
-    UI.Tooltip(self.groupMenu, "In group", "Bars in the same group move as one and show together in the list. Pick New group..., then put the other bars in it from their own Group sub-tab. Changes take effect at once.")
-    self.groupHint = UI.At(UI.Text(c, "This bar is in no group. A group is several bars you move, show, copy or delete as one, such as a health bar and its power bar. Choose New group... above, then choose each other bar and put it in the same group.", nil, UI.MUTED, INNER_W - 120), c, 134, -70)
-    self.groupMembers = UI.At(UI.Text(c, "", nil, UI.MUTED, INNER_W - 120), c, 134, -70)
-    self.groupOpen = UI.At(UI.Button(c, 150, 22, "Group settings..."), c, 134, -100)
+    RowC(c, -38, "In group", self.groupMenu, 14, 110)
+    UI.Tooltip(self.groupMenu, "In group", "Bars in the same group move as one and show together in the list. Pick New group..., then put the other bars in it from their own Basics tab. Changes take effect at once.")
+    self.groupHint = UI.At(UI.Text(c, "This bar is in no group. Bars in a group move, show and copy as one, such as a health bar and its power bar.", nil, UI.MUTED, w - 110), c, 124, -66)
+    self.groupMembers = UI.At(UI.Text(c, "", nil, UI.MUTED, w - 110), c, 124, -66)
+    self.groupOpen = UI.At(UI.Button(c, 150, 22, "Group settings..."), c, 124, -112)
     self.groupOpen:SetScript("OnClick", function()
         local cfg = SavedConfig()
         if cfg and cfg.groupId then Tab:SelectGroup(cfg.groupId) end
@@ -766,7 +814,7 @@ function Tab:BuildGroupEditor(page)
     self.groupDrag = UI.At(UI.Check(panel, "Dragging one bar moves the whole group",
         function() local g = G(); return g ~= nil and g.moveTogether ~= false end,
         function(v) local g = G(); if g then g.moveTogether = v and true or false end; Refresh() end), panel, 134, -172)
-    UI.Tooltip(self.groupDrag, "Dragging one bar moves the whole group", "With Move mode on, drag any bar of the group and the others follow when you let go. Turn off to place one bar by itself.")
+    UI.Tooltip(self.groupDrag, "Dragging one bar moves the whole group", "With Move Mode on, drag any bar of the group and the others follow when you let go. Turn off to place one bar by itself.")
 
     UI.Section(panel, "Size", 14, -210, INNER_W)
     self.groupSizeTogether = UI.At(UI.Check(panel, "Size the bars together",
@@ -844,9 +892,52 @@ function Tab:AskSaveBarSet()
     })
 end
 
+-- Adds a library bar to this character: as it is (copy false, linked) or
+-- as a copy to change, and chooses it.
+function Tab:AddLibraryBar(lid, copy, name)
+    local id = AR.Library.AddFrom(lid, copy, name)
+    if not id then return end
+    local cfg = AR.db.bars[id]
+    -- A pip group goes to Pip Studio's list.
+    if cfg.pipStudio then
+        local AP = NS:Module("pips")
+        if AP.Tab and AP.Tab.Select then AP.Tab:Select(id) end
+        NS.Print(copy and ("added the pip group %s, your own copy to change. Click Move Mode to place it."):format(cfg.name)
+            or ("added the pip group %s from your library. Changes to it show on every character using it. Click Move Mode to place it."):format(cfg.name))
+        return
+    end
+    local bars = AR.BarManager:GetOrderedBars()
+    self.listOffset = math.max(0, #bars - VisibleRows())
+    self:Select(id)
+    NS.Print(copy and ("added %s, your own copy to change. Click Move Mode to place it."):format(cfg.name)
+        or ("added %s from your bar library. Changes to it show on every character using it. Click Move Mode to place it."):format(cfg.name))
+end
+
+-- Asks whether to use a library bar as it is or start a copy of it.
+function Tab:AskLibraryBar(lid)
+    local e = AR.Library.Get(lid)
+    if not e then return end
+    if type(StaticPopupDialogs) == "table" and not StaticPopupDialogs.NYXSTUDIO_LIBRARY_BAR then
+        StaticPopupDialogs.NYXSTUDIO_LIBRARY_BAR = {
+            text = "%s",
+            button1 = "Use it",
+            button2 = "Cancel",
+            button3 = "Duplicate",
+            OnAccept = function(_, data) if data then Tab:AddLibraryBar(data.id, false) end end,
+            OnAlt = function(_, data) if data then Tab:AddLibraryBar(data.id, true) end end,
+            timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+        }
+    end
+    local text = ("Add \"%s\"?\n\nUse it: the same one as on your other characters; a change to it changes it everywhere it's used.\n\nDuplicate: your own copy to change, named \"%s\"."):format(
+        e.name or "", AR.Library.CopyName(e.look))
+    if type(StaticPopup_Show) == "function" then
+        StaticPopup_Show("NYXSTUDIO_LIBRARY_BAR", text, nil, { id = lid })
+    end
+end
+
 -- Makes a new bar and chooses it.
-function Tab:NewBar()
-    local id = AR.NewBar()
+function Tab:NewBar(resource)
+    local id = AR.NewBar(resource)
     local bars = AR.BarManager:GetOrderedBars()
     self.listOffset = math.max(0, #bars - VisibleRows())
     self:Select(id)
@@ -875,7 +966,71 @@ function Tab:AddBarSet(i)
     if #ids == 0 then return end
     self.listOffset = math.max(0, #self:ListEntries() - VisibleRows())
     if gid then self:SelectGroup(gid) else self:Select(ids[1]) end
-    NS.Print(("added %s: %d bars in a group, near the middle of the screen. Turn on Move mode to place them."):format(set.name, #ids))
+    NS.Print(("added %s: %d bars in a group, near the middle of the screen. Click Move Mode to place them."):format(set.name, #ids))
+end
+
+-- Animated fill shape (AR.ANIM_RATIO, Modules/Resources/Bar.lua): a bar
+-- with a Nyx animated fill keeps a 16:1 shape, locked on the Basics
+-- tab, unless the player chose to size it freely.
+
+-- After the fill texture or background changed: picking a first animated
+-- fill gives the bar the 16:1 shape (keeping its length).
+function Tab:AnimShapeAfterArt(was)
+    local d = self.draft
+    if not d or was or not AR.UsesAnimatedFill(d) then return end
+    if not d.animShapeFree and not AR.HasAnimShape(d) then AR.FitAnimShape(d) end
+    self:SyncAnimShape()
+    UI.Refresh(self.controls)
+end
+
+-- When the fill texture becomes a Nyx animated fill, the background
+-- becomes its companion Nyx background (the same painting's dark
+-- background), unless the bar has a background of its own that isn't a
+-- Nyx background. Requested December 14, 2026.
+function Tab:CompanionBackground()
+    local d = self.draft
+    local new = d and AV.CompanionBack(d.artLayer, d.artBackdrop)
+    if not new then return false end
+    d.artBackdrop = new
+    for _, e in ipairs(self.artEditors or {}) do UI.Refresh(e.controls) end
+    return true
+end
+
+-- Keeps the size panel's ratio lock in step with the draft: locked to
+-- 16:1 while the bar has an animated fill (and isn't sized freely).
+function Tab:SyncAnimShape()
+    local st, d = self.sizePanel, self.draft
+    if not (st and d) then return end
+    if AR.UsesAnimatedFill(d) and not d.animShapeFree then
+        st.ratio = AR.AnimLockRatio(d)
+        self.animRatioOn = true
+    elseif self.animRatioOn then
+        st.ratio = nil
+        self.animRatioOn = nil
+    end
+    if st.keepShape then st.keepShape:Refresh() end
+end
+
+-- "Lock the ratio" on a bar with an animated fill: ticking brings back
+-- the 16:1 shape; unticking asks first. Returns true when it took over.
+function Tab:AnimShapeLock(on, st)
+    local d = self.draft
+    if not (d and AR.UsesAnimatedFill(d)) then return false end
+    if on then
+        d.animShapeFree = nil
+        if not AR.HasAnimShape(d) then AR.FitAnimShape(d) end
+        self:SyncAnimShape()
+        self:RefreshAll()
+        return true
+    end
+    AV.UI.Confirm("NYXSTUDIO_ANIM_SHAPE", AV.ANIM_SHAPE_QUESTION, "Size freely", function()
+        local dd = Tab.draft
+        if not dd then return end
+        dd.animShapeFree = true
+        Tab:SyncAnimShape()
+        Tab:RefreshAll()
+    end)
+    return true
 end
 
 -- Swaps the draft's width and height, each held inside what its slider
@@ -893,7 +1048,7 @@ end
 local function RegisterDeletePopup()
     if type(StaticPopupDialogs) ~= "table" or StaticPopupDialogs.NYXSTUDIO_DELETE_RESOURCE_BAR then return end
     StaticPopupDialogs.NYXSTUDIO_DELETE_RESOURCE_BAR = {
-        text = "Delete the resource bar \"%s\"?",
+        text = "Delete the resource bar \"%s\" from " .. AV.MyLabel() .. "? It stays in your bar library, for your other characters.",
         button1 = "Delete",
         button2 = "Cancel",
         OnAccept = function(_, data)
@@ -944,7 +1099,6 @@ function Tab:DeleteBar(id)
         local first = FirstOwnBar()
         self.selectedId = first and first.config.id or nil
         self:LoadDraft()
-        -- Undo changes now goes back to the bar chosen here.
         self:UseUndoPoint()
     end
     self:RefreshList()
@@ -959,7 +1113,7 @@ end
 
 -- Builds the Basics sub-tab.
 function Tab:BuildBasics(c)
-    UI.Section(c, "What it shows", 14, -12, INNER_W)
+    UI.Section(c, "What it shows", COL_LX, -12, COL_LW)
     -- Built each time the menu opens, so a bar saved with class points
     -- keeps them in its own menu.
     local function choices()
@@ -972,12 +1126,14 @@ function Tab:BuildBasics(c)
     self.resourceMenu = RowC(c, -38, "Resource", UI.Dropdown(c, 220, choices,
         function() return D().resource end,
         function(v)
+            local was = D().resource
             D().resource = v
             AR.FitDefaultBackground(D())
+            if v ~= was then AR.SoulCountBadge(D()) end
             UI.Refresh(Tab.controls)
             Tab:RefreshDynamic()
-        end, { menuWidth = 280 }))
-    self.elvNote = UI.At(UI.Text(c, "The ElvUI appearance is on. To avoid showing the same resource twice, turn off ElvUI's own class and power bars in ElvUI's options (UnitFrames).", nil, UI.GOLD, INNER_W), c, 14, -170)
+        end, { menuWidth = 280 }), COL_LX, 90)
+    self.elvNote = UI.At(UI.Text(c, "The ElvUI appearance is on. To avoid showing the same resource twice, turn off ElvUI's own class and power bars in ElvUI's options (UnitFrames).", nil, UI.GOLD, INNER_W), c, 14, -(PANEL_H - 36))
 end
 
 -- Shows or hides the Basics notes that depend on the draft.
@@ -1002,7 +1158,7 @@ end
 -- Builds the Size & Position sub-tab.
 function Tab:BuildPlace(c)
     local function changed() Tab:RefreshDynamic() end
-    self.sizePanel = Track(AV.BuildSizePosition(c, COL_LX, -12, {
+    self.sizePanel = Track(AV.BuildSizePosition(c, COL_LX, -74, {
         getCfg = D, changed = changed, width = COL_LW, labelW = 90, sliderW = 160, noun = "bar",
         size = {
             minW = SIZE_LIMITS.minW, maxW = SIZE_LIMITS.maxW, minH = SIZE_LIMITS.minH, maxH = SIZE_LIMITS.maxH,
@@ -1022,8 +1178,26 @@ function Tab:BuildPlace(c)
                     function(v) D().growth = v; st.opts.changed("growth") end, 88)
                 st:Row("Fills", st.growth, { tip = "Which way the bar fills. Center out fills from the middle toward both ends." })
             end,
+            shapeLock = function(on, st) return Tab:AnimShapeLock(on, st) end,
             after = function(st)
+                -- Sizes in the animated fills' 16:1 shape.
+                st.animSize = UI.Dropdown(st, 160, AV.AnimSizeChoices(), function() return AR.AnimSizeOf(D()) end, function(v)
+                    local d = D()
+                    if AR.SetAnimSize(d, v) then
+                        d.animShapeFree = nil
+                        Tab:SyncAnimShape()
+                        st.opts.changed("size")
+                        Tab:RefreshAll()
+                    end
+                end, { placeholder = "Your own size" })
+                st:Row("Fill sizes", st.animSize, { showIf = function() return AR.UsesAnimatedFill(D()) end,
+                    tip = "Sizes in the 16:1 shape Nyx animated fills are painted in." })
+                st:Note("This bar has a Nyx animated fill, so it keeps the 16:1 shape the fill is painted in. Untick Lock the ratio to size it freely.",
+                    { showIf = function() local d = D(); return AR.UsesAnimatedFill(d) and not d.animShapeFree end, lines = 3 })
+                st:Note("This size stretches the animated fill. Tick Lock the ratio to give the bar its 16:1 shape back.",
+                    { color = UI.GOLD, showIf = function() local d = D(); return AR.UsesAnimatedFill(d) and d.animShapeFree and not AR.HasAnimShape(d) end })
                 st.swap = UI.Button(st, 170, 22, "Swap width and height")
+
                 st.swap:SetScript("OnClick", function() Tab:SwapSize(); st.opts.changed("size") end)
                 UI.Tooltip(st.swap, "Swap width and height", "Changing the orientation swaps the bar's width and height for you. Click this to swap them back, or to swap them at any time.")
                 st:Line(st.swap, { h = 28 })
@@ -1044,11 +1218,6 @@ function Tab:BuildPlace(c)
     self.pickButton, self.attachMenu, self.resetButton = pp.pick, pp.attachTo, pp.reset
     self.nudgeX, self.nudgeY, self.layerMenu = pp.nudgeX, pp.nudgeY, pp.layer
     self.targetText, self.anchorWarning = pp.target, pp.lostWarning
-end
-
--- Starts picking a frame on screen to attach the bar to.
-function Tab:PickTarget()
-    self.placePanel:PickTarget()
 end
 
 -- Redraws the growth wording, which follows the orientation.
@@ -1073,21 +1242,49 @@ local function SampleValues(d)
     return 72, 100
 end
 
--- Builds the Colors sub-tab.
-function Tab:BuildColors(c)
-    -- Preview of the bar, drawn from the draft.
-    local pv = UI.At(CreateFrame("Frame", nil, c), c, 14, -14)
-    pv:SetSize(INNER_W, 18)
-    pv.bg = pv:CreateTexture(nil, "BORDER")
-    pv.bg:SetAllPoints(pv)
-    pv.fill = pv:CreateTexture(nil, "ARTWORK")
-    pv.fill2 = pv:CreateTexture(nil, "ARTWORK")
-    pv.pips = {}
-    pv.text = pv:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    pv.text:SetPoint("CENTER", pv, "CENTER", 0, 0)
-    self.colorPreview = pv
+-- Returns the shape an art part is drawn on: the bar, or one pip (the
+-- bar's length shared by its pips, the real bar's count when it shows
+-- pips and 5 otherwise, less the gaps).
+local function ArtTarget(part)
+    local d = Tab.draft or {}
+    local t = { name = d.name or "bar" }
+    if part == "bar" then
+        -- The bar as a picture for it is made: lying down. A vertical
+        -- bar's picture is turned to run along it when drawn.
+        t.width, t.height, t.bar = d.width, d.height, true
+        if d.orientation == "VERTICAL" then t.width, t.height = d.height, d.width end
+        return t
+    end
+    t.name = (part == "glow") and "pip glow" or "pip icon"
+    t.pip = true
+    local bar = RealBar()
+    local n = bar and AR.IsSegmented(d) and tonumber(bar.pipMax) or nil
+    if not n or n < 1 or n > 12 then n = 5 end
+    local w, h = tonumber(d.width) or 200, tonumber(d.height) or 20
+    local vertical = d.orientation == "VERTICAL"
+    local length = vertical and h or w
+    local pipLen = math.max(1, (length - (AR.PIP_GAP or 0) * (n - 1)) / n)
+    if vertical then t.width, t.height = w, pipLen else t.width, t.height = pipLen, h end
+    return t
+end
 
-    UI.Section(c, "Bar", 14, -44, INNER_W)
+-- What the gallery window puts back on Cancel: the whole draft as it is
+-- now (a picked fill can bring a background and a size with it).
+local function HoldDraft()
+    local id, was = Tab.selectedId, Tab.draft and UI.Copy(Tab.draft)
+    return function()
+        local d = Tab.draft
+        if not (d and was) or Tab.selectedId ~= id then return end
+        for k in pairs(d) do if was[k] == nil then d[k] = nil end end
+        for k, v in pairs(was) do d[k] = v end
+        for _, e in ipairs(Tab.artEditors or {}) do e:Load() end
+        Tab:RefreshAll()
+    end
+end
+
+-- Builds the color part of the Fill tab (left column, from y down).
+function Tab:BuildColors(c, y)
+    local X, LW = COL_LX, 100
     local function ColorGetter(key)
         return function()
             local col = D()[key] or { 1, 1, 1, 1 }
@@ -1100,33 +1297,52 @@ function Tab:BuildColors(c)
             Tab:RefreshColors()
         end
     end
-    self.fillSwatch = RowC(c, -70, "Fill color", UI.Swatch(c, ColorGetter("fillColor"), ColorSetter("fillColor")))
-    self.fillToSwatch = RowC(c, -98, "Blend into", UI.Swatch(c, ColorGetter("fillColor2"), ColorSetter("fillColor2")))
-    Track(UI.At(UI.Check(c, "Blend into a second color",
+    self.fillSwatch = RowC(c, y, "Color", UI.Swatch(c, ColorGetter("fillColor"), ColorSetter("fillColor")), X, LW)
+    self.fillBlend = Track(UI.At(UI.Check(c, "Blend into a second color",
         function() return D().fillBlend end,
-        function(v) D().fillBlend = v and true or false; Tab:RefreshColors() end), c, 134, -126))
-    UI.At(UI.Text(c, "Direction", nil, UI.LABEL), c, 280, -102)
-    self.gradientDir = Track(UI.At(UI.Segment(c, GRADIENT_DIRS, function() return AR.GradientDir(D()) end, function(val)
+        function(v) D().fillBlend = v and true or false; Tab:RefreshColors() end), c, X + LW, y - 28))
+    self.fillToSwatch = RowC(c, y - 52, "Second color", UI.Swatch(c, ColorGetter("fillColor2"), ColorSetter("fillColor2")), X, LW)
+    self.gradientDir = RowC(c, y - 80, "Direction", UI.Segment(c, GRADIENT_DIRS, function() return AR.GradientDir(D()) end, function(val)
         local d = D()
         d.fillGradientDir = (val ~= AR.GradientDir({ orientation = d.orientation })) and val or nil
         Tab:RefreshColors()
-    end, 80), c, 340, -98))
+    end, 80), X, LW)
     UI.Tooltip(self.gradientDir, "Direction", "Which way the blend runs: Horizontal goes from the first color on the left to the second on the right; Vertical goes from the bottom to the top. A blend across the bar shows whole on every part of the fill.")
-    self.fillOpacity = RowC(c, -152, "Fill opacity", UI.Slider(c, 200, AR.FILL_OPACITY_MIN * 100, 100, 5,
+    self.fillOpacity = RowC(c, y - 108, "Opacity", UI.Slider(c, 150, AR.FILL_OPACITY_MIN * 100, 100, 5,
         function() return math.floor((D().fillOpacity or 1) * 100 + 0.5) end,
         function(v) D().fillOpacity = v / 100; Tab:RefreshColors() end,
-        function(v) return math.floor(v + 0.5) .. "%" end))
-    UI.Tooltip(self.fillOpacity, "Fill opacity", "How solid the fill is. Lower it to let backdrop art and the background show through the filled part of the bar.")
-    -- The background color is on Frame & Fill, Background (one place).
-    self.colorNote = UI.At(UI.Text(c, "", nil, UI.MUTED, INNER_W), c, 14, -208)
-
-    UI.Section(c, "Color schemes", 14, -266, INNER_W)
+        function(v) return math.floor(v + 0.5) .. "%" end), X, LW)
+    UI.Tooltip(self.fillOpacity, "Fill opacity", "How solid the fill is. Lower it to let what is behind show through the filled part of the bar.")
+    self.schemeOpen = UI.Button(c, 90, 20, "Choose...")
+    self.motionSeg = RowC(c, y - 164, "Movement", UI.Segment(c, MOTION_CHOICES,
+        function() return D().motion or "GLIDE" end,
+        function(val) D().motion = val; Tab:RefreshDynamic() end, 62), X, LW)
+    UI.Tooltip(self.motionSeg, "Movement", "How the bar gets to a new amount. Smooth: it slides there. Instant: it jumps. Drain: it jumps, and the part you spent drains away behind it. Points don't slide.")
+    UI.Row(c, y - 136, "Scheme", self.schemeOpen, X, LW)
+    self.schemeOpen:SetScript("OnClick", function() Tab.artEditor:Open("SCHEMES") end)
+    UI.Tooltip(self.schemeOpen, "Color schemes", "Ready-made pairs of colors, the same ones as the cast bar, and your own.")
     self.presetState = UI.Text(c, "", nil, UI.MUTED)
-    self.presetState:SetPoint("TOPRIGHT", c, "TOPRIGHT", -14, -266)
-    UI.At(UI.Text(c, "The same color schemes as the cast bar. Sets the fill and fill to colors.", nil, UI.MUTED, INNER_W - 270), c, 14, -290)
-    self.chips = UI.PresetGrid(c, 14, -310, 4, function(preset) Tab:UsePreset(preset) end)
+    self.presetState:SetPoint("LEFT", self.schemeOpen, "RIGHT", 10, 0)
+    self.colorNote = UI.At(UI.Text(c, "", nil, UI.MUTED, COL_LW), c, X, y - 192)
+end
+
+-- Builds the Color schemes tab of the gallery window: the bar in its
+-- colors, every scheme, and saving your own.
+function Tab:BuildSchemes(c, w)
+    local pv = UI.At(CreateFrame("Frame", nil, c), c, 0, -4)
+    pv:SetSize(w, 18)
+    pv.bg = pv:CreateTexture(nil, "BORDER")
+    pv.bg:SetAllPoints(pv)
+    pv.fill = pv:CreateTexture(nil, "ARTWORK")
+    pv.fill2 = pv:CreateTexture(nil, "ARTWORK")
+    pv.pips = {}
+    pv.text = pv:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    pv.text:SetPoint("CENTER", pv, "CENTER", 0, 0)
+    self.colorPreview = pv
+    UI.At(UI.Text(c, "Sets the fill's two colors. The cast bar has the same schemes.", nil, UI.MUTED, w - 270), c, 0, -36)
+    self.chips = UI.PresetGrid(c, 0, -60, 6, function(preset) Tab:UsePreset(preset) end)
     NS.OnColorSchemesChanged(function() if Tab.draft then Tab:RefreshColors() end end)
-    self.schemeButtons = UI.SchemeButtons(c, INNER_W - 252, -286,
+    self.schemeButtons = UI.SchemeButtons(c, w - 248, -32,
         function()
             local d = self.draft or {}
             return d.fillColor, d.fillBlend and d.fillColor2 or d.fillColor, d.fillColor
@@ -1157,10 +1373,15 @@ function Tab:RefreshColors()
     if not d then return end
     self:DrawPreview()
     if d.resource == "STAGGER" then
-        self.colorNote:SetText("Stagger bars turn green, yellow and red as stagger grows, so the fill colors are not used.")
+        self.colorNote:SetText("Stagger bars turn green, yellow and red by themselves.")
+    elseif AR.LiquidOf(d) then
+        self.colorNote:SetText(AR.LiquidOf(d).key == "PLAIN" and "The liquid uses these colors and covers the picture." or "The liquid covers the picture and the colors.")
     else
-        self.colorNote:SetText("Click a swatch to open the color picker; right-click for class color. Hex codes can be pasted too. The background color is on Frame & Fill, Background.")
+        self.colorNote:SetText(d.artLayer and "The picture covers the color, except where it is see-through."
+            or "Right-click a color for your class color.")
     end
+    self:RefreshLiquid()
+    self.artFillSeg:SetAlpha(d.artLayer and 1 or UI.DISABLED_ALPHA)
     local name = self:PresetName()
     self.chips:Refresh(name)
     if self.schemeButtons then self.schemeButtons:Refresh() end
@@ -1278,26 +1499,167 @@ function Tab:RefreshLivePreview(force)
     if not d or not bar then return end
     if not force and self.liveDrawn and SameValue(self.liveDrawn, d) then return end
     self.liveDrawn = UI.Copy(d)
-    AR.Try("draw the live preview", function()
+    local function Draw(bar, size)
         bar.config = d
         local w, h = math.max(1, d.width or 200), math.max(1, d.height or 22)
         -- A border reaches past the bar, so the box fits it too.
         local o = AV.BarBorderOutset(d)
         -- So does a backing (Modules/Pips/Backings.lua).
-        if type(d.backing) == "table" and d.backing.show then o = math.max(o, tonumber(d.backing.pad) or 0) end
+        o = math.max(o, NS:Module("pips").BackingReach(d.backing))
+        -- So do a liquid's branches.
+        o = math.max(o, AR.LiquidReach(d))
         -- So does the icon and ring; the bar moves over so both stay
         -- centered.
         local l, r, t, b = AR.BadgeReach(d)
         l, r, t, b = math.max(o, l), math.max(o, r), math.max(o, t), math.max(o, b)
         w, h = w + l + r, h + t + b
         bar.previewShift = { (l - r) / 2, (b - t) / 2 }
-        local scale = math.min(2, (self.liveSize[1] - 4) / w, (self.liveSize[2] - 4) / h)
+        local scale = math.min(2, (size[1] - 4) / w, (size[2] - 4) / h)
         bar.frame:SetScale(math.max(0.05, scale))
         -- Start from this bar's sample values, not the bar shown before.
         bar.currentValue, bar.maxValue = SampleValues(d)
         bar:ApplyAll()
         bar:UpdateValue(SampleValues(d))
-    end)
+    end
+    AR.Try("draw the live preview", Draw, bar, self.liveSize)
+    -- The Liquid tab's big one, made when the tab is first opened.
+    if self.liquidHost and self.subTab == Tab.SUB.liquid then
+        if not self.liquidBar then self.liquidBar = AR.CreateBar("liquidpreview", AR.FillConfigDefaults(UI.Copy(d)), { parent = self.liquidHost }) end
+        AR.Try("draw the liquid preview", Draw, self.liquidBar, self.liquidSize)
+    end
+end
+
+--------------------------------------------------------------------------
+-- Sub-tab: Cooldown
+-- The big cooldown look (Modules/Resources/Boost.lua): the bar's fill
+-- colors and fill texture while one of the player's big cooldowns runs.
+--------------------------------------------------------------------------
+
+-- The draft's big cooldown settings.
+local function BO() return D().boost end
+
+-- Redraws after a big cooldown setting changed.
+local function BoostChanged()
+    if AR.Boost then AR.Boost.Check() end
+    local d = Tab.draft
+    if d and AR.Boost then AR.Boost.Set(d, nil, AR.boostPreview[d] and d.boost.enabled) end
+    Tab:RefreshDynamic()
+    Tab:RefreshLivePreview(true)
+end
+
+-- Builds the big cooldown part of the Fill tab (right column, from y
+-- down).
+function Tab:BuildBoost(c, y)
+    local X, LW = COL_RX, 100
+    UI.Section(c, "During a big cooldown", X, y, COL_RW)
+    self.boostOn = Track(UI.At(UI.Check(c, "Change this bar while a big cooldown runs",
+        function() return BO().enabled end,
+        function(v) BO().enabled = v and true or false; BoostChanged() end), c, X, y - 26))
+    local function choices()
+        local list = { { value = 0, text = "Pick for my spec" } }
+        for _, e in ipairs(AR.Boost and AR.Boost.Choices() or {}) do
+            list[#list + 1] = { value = e.cooldownID, text = e.name }
+        end
+        return list
+    end
+    self.boostMenu = RowC(c, y - 50, "Cooldown", UI.Dropdown(c, 220, choices,
+        function() return BO().cooldownID or 0 end,
+        function(v) BO().cooldownID = (v ~= 0) and v or nil; BoostChanged() end, { menuWidth = 280, maxRows = 16 }), X, LW)
+    UI.Tooltip(self.boostMenu, "Cooldown", "Which of your tracked buffs changes the bar. Pick for my spec uses your spec's big cooldown (Avatar, Metamorphosis, Ascendance and the like) when it is tracked. NyxStudio sees the cooldown in combat through the game's Cooldown Manager, so it has to be on Tracked Buffs or Tracked Bars in the game's Cooldown Settings. Buffs other players cast on you (Bloodlust, Heroism) can't be tracked, so they can't be used.")
+    self.boostFollow = UI.At(UI.Text(c, "", nil, UI.LABEL, COL_RW), c, X, y - 74)
+    local function ColorGetter(key)
+        return function()
+            local col = BO()[key] or { 1, 1, 1, 1 }
+            return col[1], col[2], col[3], col[4] or 1, col.class
+        end
+    end
+    local function ColorSetter(key)
+        return function(r, g, b, a, cls)
+            BO()[key] = NS.ClassColorTable(r, g, b, a, cls)
+            BoostChanged()
+        end
+    end
+    self.boostColor = RowC(c, y - 102, "Color", UI.Swatch(c, ColorGetter("fillColor"), ColorSetter("fillColor")), X, LW)
+    self.boostColor2 = RowC(c, y - 154, "Second color", UI.Swatch(c, ColorGetter("fillColor2"), ColorSetter("fillColor2")), X, LW)
+    self.boostBlend = Track(UI.At(UI.Check(c, "Blend into a second color",
+        function() return BO().blend end,
+        function(v) BO().blend = v and true or false; BoostChanged() end), c, X + LW, y - 130))
+    UI.At(UI.Text(c, "Picture", nil, UI.LABEL), c, X, y - 190)
+    self.boostArt = AV.UI.ArtRow(c, {
+        rowX = X + LW, rowY = y - 182, rowW = COL_RW - LW, title = "Fill during a big cooldown", nyx = true,
+        forWhat = function() return D().name end, hold = HoldDraft, empty = "The bar's own",
+        get = function() return BO().fillArt end, set = function(a) BO().fillArt = a end,
+        changed = function() BoostChanged() end,
+        defaults = function() local a = AV.CreateDefaultArtLayerConfig(); a.blend = "BLEND"; return a end,
+        target = function() return ArtTarget("bar") end,
+        look = true, defaultBlend = "BLEND", forgetOnRemove = true,
+    })
+    self.boostArt.RefreshState = self.boostArt.Sync
+    self.boostPreview = UI.At(UI.Check(c, "Show it on the preview above",
+        function() local d = Tab.draft; return d and AR.boostPreview[d] == true or false end,
+        function(v)
+            local d = Tab.draft
+            if not d then return end
+            AR.boostPreview[d] = v and true or nil
+            BoostChanged()
+        end), c, X + LW, y - 216)
+    Track(self.boostPreview)
+
+    -- The glow behind the pips or round a smooth bar (Bar.lua).
+    self.boostGlow = Track(UI.At(UI.Check(c, "Glow",
+        function() return BO().glow ~= false end,
+        function(v) BO().glow = v and true or false; BoostChanged() end), c, X + LW, y - 242))
+    UI.Tooltip(self.boostGlow, "Glow while it runs", "A soft glow behind each pip, or round the outside of a smooth bar. It shows even when painted pips or a fill texture hide the fill colors.")
+    self.boostPulse = Track(UI.At(UI.Check(c, "Pulse",
+        function() return BO().glowPulse == true end,
+        function(v) BO().glowPulse = v and true or false; BoostChanged() end), c, X + LW + 90, y - 242))
+    UI.Tooltip(self.boostPulse, "Pulse", "The glow brightens and fades slowly while the cooldown runs.")
+    self.boostGlowColor = RowC(c, y - 268, "Glow color", UI.Swatch(c, ColorGetter("glowColor"), ColorSetter("glowColor")), X, LW)
+    UI.Tooltip(self.boostGlowColor, "Glow color", "White by default. Pick any color to tint the glow.")
+    self.boostGlowMatch = Track(UI.At(UI.Check(c, "Match the bar",
+        function() return BO().glowMatch == true end,
+        function(v) BO().glowMatch = v and true or false; BoostChanged() end), c, X + LW, y - 294))
+    UI.Tooltip(self.boostGlowMatch, "Match the bar", "The glow takes the color the bar has while the cooldown runs: its fill color above, or the main color of a painted fill.")
+    local function shapes()
+        local list = {}
+        for _, e in ipairs(AR.BOOST_GLOW_SHAPES or {}) do list[#list + 1] = { value = e.key, text = e.text } end
+        return list
+    end
+    self.boostShape = RowC(c, y - 320, "Glow shape", UI.Dropdown(c, 220, shapes,
+        function() return BO().glowShape or AR.BOOST_GLOW_SHAPE_DEFAULT end,
+        function(v) BO().glowShape = v; BoostChanged() end, { menuWidth = 260 }), X, LW)
+    UI.Tooltip(self.boostShape, "Glow shape", "The glow's shape round a smooth bar. Pips always glow round.")
+end
+
+-- Shows which tracked buff the bar follows.
+function Tab:RefreshBoost()
+    local d = self.draft
+    if not (d and self.boostFollow) then return end
+    local b = d.boost or {}
+    local text
+    if not b.enabled then
+        text = ""
+    else
+        if AR.Boost then AR.Boost.Learn() end
+        local name = AR.Boost and AR.Boost.ResolvedName(d)
+        if name then
+            text = "Following: |cffffffff" .. name .. "|r"
+        elseif b.cooldownID then
+            text = "|cffffd100That buff isn't in your Cooldown Manager right now.|r"
+        else
+            text = "|cffffd100None of your spec's big cooldowns is tracked yet. Add it in the game's Cooldown Settings, or pick one above.|r"
+        end
+    end
+    self.boostFollow:SetText(text)
+    for _, w in ipairs({ self.boostMenu, self.boostColor, self.boostColor2, self.boostBlend, self.boostArt.row, self.boostPreview, self.boostGlow }) do
+        if w then w:SetAlpha(b.enabled and 1 or UI.DISABLED_ALPHA) end
+    end
+    self.boostColor2:SetAlpha((b.enabled and b.blend) and 1 or UI.DISABLED_ALPHA)
+    local glowOn = b.enabled and b.glow ~= false
+    for _, w in ipairs({ self.boostPulse, self.boostGlowColor, self.boostGlowMatch, self.boostShape }) do
+        if w then w:SetAlpha(glowOn and 1 or UI.DISABLED_ALPHA) end
+    end
+    if b.glowMatch then self.boostGlowColor:SetAlpha(UI.DISABLED_ALPHA) end
 end
 
 --------------------------------------------------------------------------
@@ -1360,75 +1722,223 @@ end
 -- Each designer remembers its picture while it is off.
 --------------------------------------------------------------------------
 
--- Returns the shape an art part is drawn on: the bar, or one pip (the
--- bar's length shared by its pips, the real bar's count when it shows
--- pips and 5 otherwise, less the gaps).
-local function ArtTarget(part)
-    local d = Tab.draft or {}
-    local t = { name = d.name or "bar" }
-    if part == "bar" then
-        -- The bar as a picture for it is made: lying down. A vertical
-        -- bar's picture is turned to run along it when drawn.
-        t.width, t.height, t.bar = d.width, d.height, true
-        if d.orientation == "VERTICAL" then t.width, t.height = d.height, d.width end
-        return t
+-- Builds an art row on c. opts are AV.UI.ArtRow's.
+local function BuildArtRow(c, opts)
+    opts.changed = function() Tab:RefreshDynamic() end
+    opts.defaults = function()
+        local a = AV.CreateDefaultArtLayerConfig()
+        a.blend = opts.defaultBlend
+        return a
     end
-    t.name = (part == "glow") and "pip glow" or "pip icon"
-    t.pip = true
-    local bar = RealBar()
-    local n = bar and AR.IsSegmented(d) and tonumber(bar.pipMax) or nil
-    if not n or n < 1 or n > 12 then n = 5 end
-    local w, h = tonumber(d.width) or 200, tonumber(d.height) or 20
-    local vertical = d.orientation == "VERTICAL"
-    local length = vertical and h or w
-    local pipLen = math.max(1, (length - (AR.PIP_GAP or 0) * (n - 1)) / n)
-    if vertical then t.width, t.height = w, pipLen else t.width, t.height = pipLen, h end
-    return t
-end
-
--- Builds an art designer in c at y0, down to the panel's bottom. opts:
---   get(), set(art)  the art in the draft (nil when off)
---   defaultBlend     blend for a new picture
---   part             "bar", "glow" or "icon": the shape it is drawn on
---   extra, note      passed on to the designer
-local function BuildArtDesigner(c, y0, opts)
-    local md = AV.UI.ArtDesigner(c, {
-        get = opts.get, set = opts.set,
-        changed = function() Tab:RefreshDynamic() end,
-        defaults = function()
-            local a = AV.CreateDefaultArtLayerConfig()
-            a.blend = opts.defaultBlend
-            return a
-        end,
-        target = function() return ArtTarget(opts.part) end,
-        x = 14, y = y0, w = INNER_W, h = PANEL_H + y0 - 12,
-        columns = 4, rows = 2,
-        look = true, defaultBlend = opts.defaultBlend,
-        forgetOnRemove = true,
-        extra = opts.extra, note = opts.note,
-    })
+    opts.target = function() return ArtTarget("bar") end
+    opts.forWhat = function() return D().name end
+    opts.hold = HoldDraft
+    opts.look, opts.nyx, opts.forgetOnRemove, opts.defaultBlend = true, true, true, "BLEND"
+    local md = AV.UI.ArtRow(c, opts)
     md.RefreshState = md.Sync
     return md
 end
 
 --------------------------------------------------------------------------
--- Sub-tab: Frame & Fill
--- One part at a time, chosen at its top: the frame round the bar, the
--- fill texture, the background and the backing.
+-- Tab: Fill
+-- Left: the fill's picture and colors. Right: what is behind the fill, and
+-- how it all changes during a big cooldown.
 --------------------------------------------------------------------------
 
--- The parts of the Frame & Fill sub-tab, in the order they show.
-local ART_PARTS = {
-    { value = "frame", text = "Frame" },
-    { value = "layer", text = "Fill texture" },
-    { value = "backdrop", text = "Background" },
-    { value = "backing", text = "Backing" },
-}
+-- Builds the Fill tab. Returns its art rows.
+function Tab:BuildFill(c)
+    local LW = 100
+    UI.Section(c, "Fill", COL_LX, -12, COL_LW)
+    UI.At(UI.Text(c, "Picture", nil, UI.LABEL), c, COL_LX, -44)
+    self.artEditor = BuildArtRow(c, {
+        rowX = COL_LX + LW, rowY = -36, rowW = COL_LW - LW, title = "Fill",
+        get = function() return D().artLayer end,
+        set = function(art) local was = AR.UsesAnimatedFill(D()); D().artLayer = art; Tab:CompanionBackground(); Tab:AnimShapeAfterArt(was) end,
+        schemes = function(v, w) Tab:BuildSchemes(v, w) end,
+    })
+    self.artFillSeg = RowC(c, -72, "It shows", UI.Segment(c, FILL_MODE_CHOICES,
+        function() return D().artLayerFill or "NONE" end,
+        function(val) D().artLayerFill = (val == "REVEAL") and "REVEAL" or nil; Tab:RefreshDynamic() end, 90), COL_LX, LW)
+    UI.Tooltip(self.artFillSeg, "It shows", "Static: the picture always shows whole. Reveal: more of it shows as your resource fills.")
+    self:BuildColors(c, -104)
 
--- Builds the frame part: the shared border picker.
+    UI.Section(c, "Behind the fill", COL_RX, -12, COL_RW)
+    self.bgSwatch = RowC(c, -38, "Color", UI.Swatch(c, function()
+        local col = D().bgColor or {}
+        return col[1] or 0, col[2] or 0, col[3] or 0, col[4] or 1, col.class
+    end, function(r, g, b, a, cls)
+        D().bgColor = NS.ClassColorTable(r, g, b, a, cls)
+        Tab:RefreshDynamic()
+    end, true, { tight = true }), COL_RX, LW)
+    UI.Tooltip(self.bgSwatch.swatch, "Color", "The plain color behind the fill, with its opacity: it shows where the bar is empty.")
+    UI.At(UI.Text(c, "Picture", nil, UI.LABEL), c, COL_RX, -74)
+    self.backdropEditor = BuildArtRow(c, {
+        rowX = COL_RX + LW, rowY = -66, rowW = COL_RW - LW, title = "Behind the fill", nyxBacks = true,
+        get = function() return D().artBackdrop end,
+        set = function(art) local was = AR.UsesAnimatedFill(D()); D().artBackdrop = art; Tab:AnimShapeAfterArt(was) end,
+        note = "Drawn under the fill, over the background color: it shows where the bar is empty.",
+    })
+    self:BuildBoost(c, -112)
+    return self.artEditor, self.backdropEditor, self.boostArt
+end
+
+--------------------------------------------------------------------------
+-- Tab: Liquid
+-- Left: which liquid, its glass and, for one in any color, its colors and
+-- style. Right: a big preview, ready-made liquids, mix-ins and glitter.
+--------------------------------------------------------------------------
+
+local LIQUID_VIEW_H = 220
+
+-- Returns the draft's liquid settings (an empty table when it has none).
+local function LQ() return D().liquid or {} end
+
+function Tab:BuildLiquid(c)
+    local X, R, LW = COL_LX, COL_RX, 100
+    local function Put(key, v)
+        if D().liquid then D().liquid[key] = v; Tab:RefreshDynamic() end
+    end
+    UI.Section(c, "Liquid", X, -12, COL_LW)
+    self.liquidMenu = RowC(c, -38, "Fill with", UI.Dropdown(c, 150, AR.LIQUID_CHOICES,
+        function() return LQ().pick or "NONE" end,
+        function(v) AR.SetLiquid(D(), v); Tab:RefreshAll() end), X, LW)
+    UI.Tooltip(self.liquidMenu, "Fill with", "Turns the bar into a glass of moving liquid that rises and falls with your resource, in combat too. Dreamgrove, Galaxy, Constellations and Snap Crackle Pop are ready painted. Any color is yours to mix. Rows of points can't use it.")
+    self.liquidShape = RowC(c, -64, "Shape", UI.Segment(c, LIQUID_SHAPES,
+        function() return LQ().shape or "BAR" end,
+        function(v) if D().liquid then AR.SetLiquidShape(D(), v); Tab:RefreshAll() end end, 90), X, LW)
+    UI.Tooltip(self.liquidShape, "Shape", "Round turns a long bar into a round glass that fills from the bottom. Give it a different width and height for an oval. Bar puts the old size back.")
+    local function Part(key)
+        return function() return D().liquid ~= nil and LQ()[key] ~= false end, function(on)
+            -- Only "off" is written down ("x and false or nil" is always nil).
+            if on then Put(key, nil) else Put(key, false) end
+        end
+    end
+    local fg, fs = Part("frame")
+    self.liquidFrame = Track(UI.At(UI.Check(c, "Its own frame", fg, fs), c, X + LW, -90))
+    UI.Tooltip(self.liquidFrame, "Its own frame", "Dreamgrove's woven branches, or a metal rim on any other round glass. The other long bars use the Frame tab.")
+    local lg, ls = Part("life")
+    self.liquidLife = Track(UI.At(UI.Check(c, "", lg, ls), c, X + LW + 118, -90))
+    UI.Tooltip(self.liquidLife, "Extras", "What lives in the painted ones: Dreamgrove's moths, lights and blossoms, Galaxy's twinkles and shooting stars, the constellations, and the lightning in Snap Crackle Pop.")
+    self.liquidCalm = Track(UI.At(UI.Check(c, "Calm lightning, no flashes",
+        function() return LQ().calm == true end, function(on) Put("calm", on or nil) end), c, X + LW, -112))
+    UI.Tooltip(self.liquidCalm, "Calm lightning", "Snap Crackle Pop only: the bolts glow up and fade slowly instead of flashing.")
+
+    UI.Section(c, "Color and style", X, -140, COL_LW)
+    local function Fill(key)
+        return UI.Swatch(c, function()
+            local col = D()[key] or { 1, 1, 1, 1 }
+            return col[1], col[2], col[3], col[4] or 1, col.class
+        end, function(r, g, b, a, cls)
+            D()[key] = NS.ClassColorTable(r, g, b, a, cls)
+            Tab:RefreshColors()
+        end)
+    end
+    self.liquidColor = RowC(c, -166, "Color", Fill("fillColor"), X, LW)
+    self.liquidTwo = Track(UI.At(UI.Check(c, "Two colors, deep to surface",
+        function() return D().fillBlend end,
+        function(v) D().fillBlend = v and true or false; Tab:RefreshColors() end), c, X + LW, -192))
+    self.liquidColor2 = RowC(c, -216, "Surface color", Fill("fillColor2"), X, LW)
+    local function Seg(y, label, choices, key, w)
+        return RowC(c, y, label, UI.Segment(c, choices,
+            function() return LQ()[key] or choices.normal end,
+            function(v) Put(key, v ~= choices.normal and v or nil) end, w), X, LW)
+    end
+    self.liquidStyle = Seg(-244, "Style", LIQUID_STYLES, "style", 90)
+    UI.Tooltip(self.liquidStyle, "Style", "Flat: plain color with clean waves, no shading.")
+    self.liquidTexture = Seg(-270, "Texture", LIQUID_TEXTURES, "texture", 90)
+    self.liquidThick = Seg(-296, "Thickness", LIQUID_THICK, "thick", 70)
+    UI.Tooltip(self.liquidThick, "Thickness", "Watery splashes quickly, Thick rolls slowly like honey.")
+    self.liquidGlow = Seg(-322, "Glow", LIQUID_GLOWS, "glow", 70)
+    self.liquidFoam = Track(UI.At(UI.Check(c, "Foam on top",
+        function() return LQ().foam == true end, function(on) Put("foam", on or nil) end), c, X + LW, -348))
+    UI.Tooltip(self.liquidFoam, "Foam on top", "A head of foam, like a beer. It's gone while the glass is full.")
+
+    -- The big preview.
+    local view = UI.At(UI.Panel(c, COL_RW, LIQUID_VIEW_H), c, R, -12)
+    local host = CreateFrame("Frame", nil, view)
+    host:SetPoint("TOPLEFT", view, "TOPLEFT", 2, -2)
+    host:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -2, 2)
+    pcall(host.SetClipsChildren, host, true)
+    self.liquidHost, self.liquidSize = host, { COL_RW - 12, LIQUID_VIEW_H - 12 }
+
+    UI.Section(c, "Ready-made", R, -240, COL_RW)
+    self.liquidPicks = {}
+    local each = math.floor((COL_RW - 12) / 4)
+    for i, p in ipairs(AR.LIQUID_PRESETS) do
+        local b = UI.At(UI.Button(c, each, 20, p.name), c, R + ((i - 1) % 4) * (each + 4), -264 - math.floor((i - 1) / 4) * 24)
+        b:SetScript("OnClick", function()
+            if AR.IsSegmented(D()) then return end
+            AR.UseLiquidPreset(D(), p)
+            Tab:RefreshAll()
+        end)
+        self.liquidPicks[i] = b
+    end
+
+    UI.Section(c, "Mix-ins", R, -318, COL_RW)
+    self.liquidMix = RowC(c, -342, "Drop in", UI.Dropdown(c, 150, AR.LIQUID_MIX_CHOICES,
+        function() return LQ().mix or "NONE" end, function(v) Put("mix", v ~= "NONE" and v or nil) end, { maxRows = 14 }), R, LW)
+    local function Percent(v) return math.floor(v + 0.5) .. "%" end
+    self.liquidMixSize = RowC(c, -368, "Size", UI.Slider(c, 110, 50, 200, 10,
+        function() return LQ().mixSize or 100 end, function(v) Put("mixSize", v) end, Percent), R, LW)
+    self.liquidMixAmount = RowC(c, -392, "Amount", UI.Slider(c, 110, 10, 100, 10,
+        function() return LQ().mixAmount or 50 end, function(v) Put("mixAmount", v) end, Percent), R, LW)
+    local function OwnColor(key, default)
+        return UI.Swatch(c, function()
+            local col = LQ()[key] or default()
+            return col[1], col[2], col[3], 1, col.class
+        end, function(r, g, b, a, cls) Put(key, NS.ClassColorTable(r, g, b, 1, cls)) end)
+    end
+    local function RainbowCheck(key, y)
+        return Track(UI.At(UI.Check(c, "Rainbow", function() return LQ()[key] == true end, function(on) Put(key, on or nil) end), c, R + LW + 134, y))
+    end
+    self.liquidMixColor = RowC(c, -416, "Color", OwnColor("mixColor", function() local k = AR.LIQUID_MIX[LQ().mix or ""]; return k and k.color or { 1, 1, 1 } end), R, LW)
+    self.liquidMixRainbow = RainbowCheck("mixRainbow", -416)
+
+    UI.Section(c, "Glitter", R, -448, COL_RW)
+    self.liquidGlitter = RowC(c, -474, "Flakes", UI.Segment(c, AR.LIQUID_GLITTER_CHOICES,
+        function() return LQ().glitter or "NONE" end, function(v) Put("glitter", v ~= "NONE" and v or nil) end, 60), R, LW)
+    self.liquidGlitterAmount = RowC(c, -500, "Amount", UI.Slider(c, 110, 10, 100, 10,
+        function() return LQ().glitterAmount or 60 end, function(v) Put("glitterAmount", v) end, Percent), R, LW)
+    self.liquidGlitterColor = RowC(c, -524, "Color", OwnColor("glitterColor", function() return { 1, 1, 1 } end), R, LW)
+    self.liquidGlitterRainbow = RainbowCheck("glitterRainbow", -524)
+end
+
+-- Dims what the chosen liquid doesn't use.
+function Tab:RefreshLiquid()
+    local d = self.draft
+    if not d or not self.liquidMenu then return end
+    local def = AR.LiquidOf(d)
+    local function Dim(on, ...)
+        for _, ctl in ipairs({ ... }) do ctl:SetAlpha(on and 1 or UI.DISABLED_ALPHA) end
+    end
+    local plain = def ~= nil and def.key == "PLAIN"
+    local l = d.liquid or {}
+    Dim(not AR.IsSegmented(d), self.liquidMenu, unpack(self.liquidPicks))
+    Dim(def ~= nil, self.liquidShape)
+    Dim(def ~= nil and (not def.metal or l.shape == "ROUND"), self.liquidFrame)
+    self.liquidLife.label:SetText(def and def.life or "Extras")
+    self.liquidLife:SetShown(def == nil or def.life ~= nil)
+    self.liquidCalm:SetShown(def ~= nil and def.bolts == true)
+    Dim(def ~= nil, self.liquidLife)
+    Dim(l.life ~= false, self.liquidCalm)
+    Dim(plain, self.liquidColor, self.liquidTwo, self.liquidStyle, self.liquidThick, self.liquidGlow, self.liquidFoam, self.liquidMix, self.liquidGlitter)
+    Dim(plain and d.fillBlend, self.liquidColor2)
+    Dim(plain and l.style ~= "FLAT", self.liquidTexture)
+    Dim(plain and l.mix ~= nil, self.liquidMixSize, self.liquidMixAmount, self.liquidMixRainbow)
+    Dim(plain and l.mix ~= nil and not l.mixRainbow, self.liquidMixColor)
+    Dim(plain and l.glitter ~= nil, self.liquidGlitterAmount, self.liquidGlitterRainbow)
+    Dim(plain and l.glitter ~= nil and not l.glitterRainbow, self.liquidGlitterColor)
+end
+
+--------------------------------------------------------------------------
+-- Tab: Frame
+-- The frame round the bar.
+--------------------------------------------------------------------------
+
 function Tab:BuildFrames(c)
+    UI.Section(c, "Frame", 14, -12, INNER_W)
     self.framePicker = AV.UI.BorderPicker(c, {
-        x = 14, y = -44, w = INNER_W, h = PANEL_H - 56,
+        x = 14, y = -38, w = INNER_W, h = 170,
         get = function() return D().edgeStyle end,
         set = function(key) D().edgeStyle = key end,
         getColor = function()
@@ -1441,83 +1951,37 @@ function Tab:BuildFrames(c)
         getSize = function() return D().edgeSize end,
         setSize = function(n) D().edgeSize = n end,
         matchColor = function() return AR.BadgeColor(D()) end,
-        matchLabel = "Match the bar's colors",
+        matchLabel = "Match the ring color", matchWhat = "the ring color",
+        getMatchBar = function() return D().edgeMatchBar == true end,
+        setMatchBar = function(on) D().edgeMatchBar = on or nil end,
+        barColor = function() return AR.BarRGB(D()) end,
         changed = function() Tab:RefreshAll() end,
     })
 end
 
--- Builds the Frame & Fill sub-tab. Returns the fill texture and
--- background designers.
-function Tab:BuildArt(c)
-    self.artPart = "frame"
-    self.artChooser = UI.Segment(c, ART_PARTS, function() return Tab.artPart end,
-        function(v) Tab.artPart = v; Tab:RefreshArtTab() end, 92)
-    UI.Row(c, -12, "Editing", self.artChooser, 14, 80)
-    UI.Tooltip(self.artChooser, "Editing", "Frame: the frame round the bar. Fill texture: a picture over the fill (it can stay whole or be uncovered as the bar fills). Background: a picture under the fill that shows where the bar is empty" .. (AV.HasNyxFills() and " (either can be a Nyx fill)" or "") .. ". Backing: a painted slab behind the whole bar. Pip art (a picture for each pip, full or empty) is made on the Pip Studio tab.")
-    self:BuildFrames(c)
-    self.artEditor = BuildArtDesigner(c, -44, {
-        get = function() return D().artLayer end,
-        set = function(art) D().artLayer = art end,
-        defaultBlend = "BLEND",
-        part = "bar",
-        extra = function(v, y, w)
-            self.artFillSeg = RowC(v, y, "Fill", UI.Segment(v, FILL_MODE_CHOICES,
-                function() return D().artLayerFill or "NONE" end,
-                function(val) D().artLayerFill = (val == "REVEAL") and "REVEAL" or nil; Tab:RefreshDynamic() end, 90), 0, 110)
-            UI.Tooltip(self.artFillSeg, "Fill", "Static: the art always shows whole, like a background. Reveal: more of the art shows as your resource fills, the same as a 3D model set to Reveal.")
-            return y - 30
-        end,
-    })
-    -- Background: the plain color (also on Colors) above the picture.
-    self.bgColorRow = CreateFrame("Frame", nil, c)
-    self.bgColorRow:SetSize(INNER_W, 24)
-    self.bgColorRow:SetPoint("TOPLEFT", c, "TOPLEFT", 0, -44)
-    self.bgColorRow.swatch = RowC(self.bgColorRow, 0, "Background color", UI.Swatch(self.bgColorRow, function()
-        local col = D().bgColor or {}
-        return col[1] or 0, col[2] or 0, col[3] or 0, col[4] or 1, col.class
-    end, function(r, g, b, a, cls)
-        D().bgColor = NS.ClassColorTable(r, g, b, a, cls)
-        Tab:RefreshDynamic()
-    end, true), 14, 130)
-    self.bgSwatch = self.bgColorRow.swatch
-    UI.Tooltip(self.bgColorRow.swatch.swatch, "Background color", "The plain color behind the bar, with its opacity. A picture chosen below is drawn over it.")
-    self.backdropEditor = BuildArtDesigner(c, -74, {
-        get = function() return D().artBackdrop end,
-        set = function(art) D().artBackdrop = art end,
-        defaultBlend = "BLEND",
-        part = "bar",
-        note = "Drawn under the fill, over the background color: it shows where the bar is empty. No picture: the background color alone." .. (AV.HasNyxFills() and " The Nyx fills work here too." or ""),
-    })
-    self.backingPanel = AV.UI.BarBackingPanel(c, {
-        x = 14, y = -48, w = INNER_W - 28, noun = "bar",
+-- Builds the Layers tab: art over and under the bar
+-- (Shared/LayersPanel.lua).
+function Tab:BuildLayers(c)
+    self.layers = AV.UI.LayersPanel(c, {
+        x = 14, y = -12, w = INNER_W, h = PANEL_H - 24, noun = "bar", title = "Your bar",
+        owner = RealBar,
+        rect = function(bar, l) return AV.BarBackingRect(l, bar.frame:GetWidth() or 0, bar.frame:GetHeight() or 0) end,
+        redraw = function(bar) AV.ApplyBarBacking(bar, D().backing) end,
         get = function() return D().backing end,
         set = function(b) D().backing = b end,
-        changed = function() Tab:RefreshDynamic() end,
+        changed = function() AV.FixBarBacking(D().backing); Tab:RefreshDynamic() end,
+        id = function() return Tab.selectedId end,
+        forWhat = function() return D().name end,
         vertical = function() return D().orientation == "VERTICAL" end,
+        padMin = AV.BAR_BACKING_PAD_MIN, padMax = AV.BAR_BACKING_PAD_MAX, padDefault = AV.BAR_BACKING_PAD_DEFAULT,
     })
-    return self.artEditor, self.backdropEditor
 end
 
--- Shows the part chosen at the top of the Frame & Fill sub-tab.
+-- Redraws the Frame tab.
 function Tab:RefreshArtTab()
-    if not self.artEditor then return end
+    if not self.framePicker then return end
     self.framePicker:Sync()
-    local part = self.artPart
-    self.framePicker:SetShown(part == "frame")
-    self.artEditor:SetShown(part == "layer")
-    self.backdropEditor:SetShown(part == "backdrop")
-    self.bgColorRow:SetShown(part == "backdrop")
-    if part == "backdrop" then self.bgColorRow.swatch:Refresh() end
-    if self.backingPanel then
-        self.backingPanel:SetShown(part == "backing")
-        self.backingPanel:Sync()
-    end
-    self.artChooser:Refresh()
-end
-
--- Redraws the Frame & Fill sub-tab.
-function Tab:RefreshPipTab()
-    self:RefreshArtTab()
+    if self.subTab == Tab.SUB.layers then self.layers:Sync() end
 end
 
 --------------------------------------------------------------------------
@@ -1543,12 +2007,13 @@ function Tab:BuildBadge(c)
             ring = "showRing", ringArt = "ringArt", ringColor = "color", ringMatch = "matchBar" },
         defaults = { shape = "ROUND", place = "START", ring = true, ringArt = "DEFAULT" },
         shapes = BADGE_SHAPE_CHOICES, shapeW = 84, places = BADGE_PLACE_CHOICES, placeW = 84,
+        keepColor = true,
         sizeMin = AR.BADGE_MIN_SIZE, sizeMax = AR.BADGE_MAX_SIZE,
         after = {
             shape = function(st)
                 st.inside = UI.Dropdown(st, 170, BADGE_INSIDE_CHOICES, function() return B().inside or "PLAIN" end,
                     function(v) B().inside = v; st.opts.changed("inside") end)
-                st:Row("Inside", st.inside, { tip = "Plain is a very dark shade of the ring's color. Resource icon shows a picture for the bar's resource: mana, rage, maelstrom and so on. Class icon shows your class's round icon, with its own thin gold ring (turn on Show the ring to lay your colored ring over it). Hero talent shows the icon of the hero talents you are using, and changes when you switch them." })
+                st:Row("Inside", st.inside, { tip = "Plain is a very dark shade of the ring's color. Resource icon shows a picture for the bar's resource: mana, rage, maelstrom and so on. Class icon shows your class's round icon, with its own thin gold ring (your Edge is laid over it). Hero talent shows the icon of the hero talents you are using, and changes when you switch them." })
             end,
         },
         notes = { ring = "Matched, it takes the bar's color; the shape inside is a darker shade." },
@@ -1579,7 +2044,7 @@ function Tab:BuildBadge(c)
     }))
     local ip, gp = self.iconPanel, self.glowPanel
     self.badgeShow, self.badgeShape, self.badgeInside, self.badgePlace, self.badgeSize = ip.show, ip.shape, ip.inside, ip.place, ip.size
-    self.badgeRing, self.badgeRingArt, self.badgeColor, self.badgeMatch = ip.ring, ip.ringArt, ip.ringColor, ip.ringMatch
+    self.badgeEdge, self.badgeColor, self.badgeMatch = ip.edge, ip.ringColor, ip.ringMatch
     self.badgeGlow, self.badgeGlowColor, self.badgeGlowMatch = gp.glow, gp.glowColor, gp.glowMatch
     self.badgeVisible, self.badgeThreshold, self.badgeVisibleNote = gp.visible, gp.threshold, gp.visibleNote
     self.badgeBox = gp.box
@@ -1643,7 +2108,7 @@ function Tab:BuildText(c)
         keys = { textShows = "text", textSize = "textSize", textColor = "textColor", font = "font" },
         defaults = { textShows = "PERCENT", textSize = "MEDIUM", font = "" },
         textShowsChoices = BADGE_TEXT_CHOICES, textSizeChoices = BADGE_SIZE_CHOICES,
-        notes = { text = "The text in the icon (Icon & Ring), or on its own with Shape Text only." },
+        notes = { text = "The text in the icon (Icon tab), or on its own with Shape Text only." },
     }))
     local it = self.iconTextPanel
     self.badgeText, self.badgeTextSize, self.badgeTextColor, self.badgeFont = it.textShows, it.textSize, it.textColor, it.font
@@ -1670,6 +2135,7 @@ function Tab:ShowSubTab(i)
     self.subTab = i
     UI.CloseMenu()
     for j, p in ipairs(self.subPanels) do p:SetShown(j == i) end
+    if i == Tab.SUB.liquid then self.liveDrawn = nil end
     if self.draft then self:RefreshDynamic() end
 end
 
@@ -1677,8 +2143,7 @@ end
 function Tab:Build(page)
     self.page = page
     local heading = UI.Heading(page, "Resource Bars", "Health, power and class resources.")
-    self.appliesTo = AV.UI.AppliesTo(page, heading, function() return "this character" end)
-    self.appliesTo.limit = function() return Tab.presetButtons and Tab.presetButtons.dev end
+    self.appliesTo = AV.UI.AppliesTo(page, heading, function() return AV.MyLabel() end)
 
     -- List of bars.
     local list = UI.At(UI.Panel(page, LIST_W, PAGE_H - 34), page, 0, -34)
@@ -1690,23 +2155,18 @@ function Tab:Build(page)
         Tab:RefreshList()
     end)
     self.emptyNote = UI.At(UI.Text(list, "No bars yet.", nil, UI.MUTED, LIST_W - 20), list, 10, -LIST_TOP - 4)
-    -- + New and Duplicate side by side, Delete on its own row under them.
-    local new = UI.Button(list, 93, 22, "+ New")
-    new:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 34)
-    new:SetScript("OnClick", function() Tab:NewBar() end)
-    local dup = UI.Button(list, 93, 22, "Duplicate")
-    dup:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -8, 34)
-    dup:SetScript("OnClick", function()
-        if Tab.selectedGroup then
-            local newG = AR.DuplicateGroup(Tab.selectedGroup)
-            if newG then Tab:SelectGroup(newG) end
-        else
-            Tab:DuplicateBar()
-        end
-    end)
-    UI.Tooltip(dup, "Duplicate", "Copies the selected bar as it was last saved, with every setting, a little lower on the screen. With a group's row chosen, copies the whole group.")
-    local del = UI.Button(list, LIST_W - 16, 22, "Delete")
-    del:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 8)
+    -- + New beside the title; Gallery..., Add a bar set..., Duplicate and
+    -- Delete at the foot.
+    local new = UI.Button(list, 80, 20, "+ New", true)
+    new:SetPoint("TOPRIGHT", list, "TOPRIGHT", -8, -7)
+    new:SetScript("OnClick", function() AR.NewWindow:Open() end)
+    UI.Tooltip(new, "New bar", "Use a bar you've made on another character, start from a copy of one, or start fresh.")
+    local dup = UI.Button(list, 120, 22, "Duplicate")
+    dup:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 8)
+    dup:SetScript("OnClick", function() Tab:DuplicateBar() end)
+    UI.Tooltip(dup, "Duplicate", "Copies the selected bar as it was last saved, with every setting, a little lower on the screen. The copy is a separate bar, named after your spec, class and resource, so changes to it don't touch the bar it came from. With a group's row chosen, copies the whole group.")
+    local del = UI.Button(list, 120, 22, "Delete")
+    del:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -8, 8)
     del:SetScript("OnClick", function() Tab:ConfirmDelete() end)
     self.newBtn, self.duplicateBtn, self.deleteBtn = new, dup, del
     -- Ready-made sets of bars (AR.BAR_SETS), above + New.
@@ -1729,9 +2189,17 @@ function Tab:Build(page)
     end, { menuWidth = 400, maxRows = 16 })
     function sets:Refresh() self.text:SetText("Add a bar set...") end
     sets:Refresh()
-    sets:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 62)
+    sets:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 36)
     UI.Tooltip(sets, "Add a bar set", "Adds a ready-made group of bars made to sit together, such as Nyx's Special Delivery: a combined Stagger & Energy bar for Brewmaster monks. They are added as new bars you can change or delete.")
     self.barSetMenu = sets
+    -- The bar gallery (Gallery.lua): every bar in the account's bar
+    -- library, from any character or class, as live previews, to copy a
+    -- look from or add (December 20, 2026).
+    local lib = UI.Button(list, LIST_W - 16, 22, "Gallery...")
+    lib:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 62)
+    lib:SetScript("OnClick", function() AR.Gallery:Open() end)
+    UI.Tooltip(lib, "Bar gallery", "Every resource bar you've made on any character, as previews. Copy appearance puts one's appearance on the bar you chose (any resource). Add puts the bar itself on this character, as it is (shared) or as a copy of your own, for a resource your class has.")
+    self.galleryButton = lib
 
     self.noBar = UI.At(UI.Text(page, "Click + New to make your first bar.", nil, UI.MUTED, EDIT_W), page, EDIT_X, -40)
 
@@ -1748,11 +2216,18 @@ function Tab:Build(page)
         function() return D().enabled ~= false end,
         function(v) D().enabled = v and true or false; Tab:QueueLive() end), editor, EDIT_X + 192, -36))
 
+    -- Who else uses this bar (Library.lua), with a copy for this spec.
+    self.sharedNote = UI.At(UI.Text(editor, "", nil, UI.MUTED, EDIT_W - 230), editor, EDIT_X, -88)
+    self.sharedNote:SetWordWrap(false)
+    self.copyForSpec = UI.Button(editor, 210, 22, "Make a copy for this spec", true)
+    self.copyForSpec:SetPoint("TOPRIGHT", editor, "TOPRIGHT", 0, -83)
+    self.copyForSpec:SetScript("OnClick", function() Tab:CopyForSpec() end)
+    UI.Tooltip(self.copyForSpec, "Make a copy for this spec", "Makes a bar of your own from this one, in the same spot, that shows only on this spec. The shared bar stops showing on this spec here and stays as it is everywhere else.")
     self:BuildLivePreview(editor)
     self:BuildGroupEditor(page)
 
-    self.strip = UI.At(UI.SubTabs(editor, SUB_TABS, function(i) Tab:ShowSubTab(i) end, SUB_WIDTHS), editor, EDIT_X, -96)
-    local panel = UI.At(UI.Panel(editor, EDIT_W, PANEL_H), editor, EDIT_X, -124)
+    self.strip = UI.At(UI.SubTabs(editor, SUB_TABS, function(i) Tab:ShowSubTab(i) end, SUB_WIDTHS), editor, EDIT_X, STRIP_Y)
+    local panel = UI.At(UI.Panel(editor, EDIT_W, PANEL_H), editor, EDIT_X, PANEL_Y)
     self.panel = panel
     self.subPanels = {}
     for i = 1, #SUB_TABS do
@@ -1762,30 +2237,34 @@ function Tab:Build(page)
         self.subPanels[i] = c
     end
     local SUB = Tab.SUB
-    self:BuildBasics(self.subPanels[SUB.basics])
-    self:BuildPlace(self.subPanels[SUB.place])
-    self:BuildColors(self.subPanels[SUB.colors])
+    local basics = self.subPanels[SUB.basics]
+    self:BuildBasics(basics)
+    self:BuildPlace(basics)
+    local group = CreateFrame("Frame", nil, basics)
+    group:SetPoint("TOPLEFT", basics, "TOPLEFT", COL_RX - 14, -230)
+    group:SetSize(COL_RW + 28, 150)
+    self:BuildGroupTab(group, COL_RW)
+    self.artEditors = { self:BuildFill(self.subPanels[SUB.fill]) }
+    self:BuildLiquid(self.subPanels[SUB.liquid])
+    self:BuildFrames(self.subPanels[SUB.frame])
+    self:BuildLayers(self.subPanels[SUB.layers])
     self:BuildBadge(self.subPanels[SUB.icon])
     self:BuildText(self.subPanels[SUB.text])
-    self.artEditors = { self:BuildArt(self.subPanels[SUB.frame]) }
     self:BuildModel(self.subPanels[SUB.model])
     self:BuildShowWhen(self.subPanels[SUB.showWhen])
-    self:BuildGroupTab(self.subPanels[SUB.group])
 
-    -- "Load a preset..." at the top right, and the developer save button
-    -- (developer mode only) left of it. Both belong to the chosen bar.
+    -- Presets... at the foot: saving, loading, Import and Export
+    -- (Shared/LookPresets.lua, Shared/ImportExport.lua).
     self.presetButtons = AV.UI.PresetButtons(editor, {
         tool = "resources",
         onLoad = function(p)
-            Tab:LoadLook(p.look)
-            Tab:SetLoadedPreset(p.user and p.name or nil)
+            Tab:AskReplace("Put the preset \"" .. tostring(p.name) .. "\" on this bar?", function()
+                Tab:LoadLook(p.look)
+                Tab:SetLoadedPreset(p.user and p.name or nil)
+            end)
         end,
         snapshot = function() return Tab.draft and AV.SnapshotLook("resources", Tab.draft) end,
     })
-    self.presetButtons.load:SetPoint("TOPRIGHT", editor, "TOPRIGHT", 0, -2)
-    -- Import... and Export... (Shared/ImportExport.lua): the chosen bar's
-    -- look as a text string.
-    -- Only while Shared/ImportExport.lua is loaded.
     if AV.UI.ImportExportButtons then
         self.io = AV.UI.ImportExportButtons(editor, {
             tool = "resources", what = "resource bar",
@@ -1797,30 +2276,24 @@ function Tab:Build(page)
                 Tab:LoadLook(look)
                 return true
             end,
-            exportNote = "The string holds the bar's look (size, colors, icon and ring, text, frame and fill, 3D model), not its resource or where it sits.",
-            importNote = "Paste a NyxStudio resource bar string, then click Import. It goes on the bar you chose at once; Undo changes takes it back off.",
-            importTip = "Paste a resource bar string someone shared. It goes on the bar you chose at once; Undo changes takes it back off.",
+            exportNote = "The string holds the bar's appearance (size, colors, icon and ring, text, frame and fill, 3D model), not its resource or where it sits.",
+            importNote = "Paste a NyxStudio resource bar string, then click Import. It replaces the appearance of the bar you chose, on every character sharing it. Save it as a preset first to keep what it has now.",
+            importTip = "Paste a resource bar string someone shared. It replaces the appearance of the bar you chose.",
         })
-        AV.UI.PlaceImportExport(self.io, self.presetButtons, editor)
         self.importButton, self.exportButton = self.io.import, self.io.export
-        self.presetButtons.dev:SetPoint("RIGHT", self.io.import, "LEFT", -8, 0)
-    else
-        self.presetButtons.dev:SetPoint("RIGHT", self.presetButtons.load, "LEFT", -8, 0)
     end
-
-    self.applyBar = UI.ApplyBar(editor, EDIT_W, "Changes show at once; Save also reloads a model.",
-        function() Tab:Apply() end, function() Tab:Revert() end, function()
+    self.presetsMenu = AV.UI.PresetsMenu(editor, {
+        buttons = self.presetButtons, io = self.io,
+        saveAs = function()
             AV.AskSaveUserPreset("resources", function() return Tab.draft and AV.SnapshotLook("resources", Tab.draft) end,
                 "resource bar", function(saved) if saved then Tab:SetLoadedPreset(saved) end end)
-        end, function() Tab:UpdateLoadedPreset() end)
-    -- Changes apply at once; Save stays, to load a 3D model again (a
-    -- model can need that to show). Revert is Undo changes.
-    self.applyBar:SetInstant(true)
-    UI.Tooltip(self.applyBar.apply, "Save", "Changes already show at once. Save also loads the bar's 3D model again a few times, for a model that does not show, and makes this the point Undo changes goes back to.")
-    UI.Tooltip(self.applyBar.revert, "Undo changes", "Puts the bar back as it was at your last Save, or when you first chose it this session. Closing the window or choosing another bar does not change that.")
-    UI.Tooltip(self.applyBar.saveAs, "Save as New Preset", "Keeps the bar in the editor under a name you choose, to load later onto any bar. It does not change your bar.")
-    UI.Tooltip(self.applyBar.update, "Update Preset", "Saves the bar in the editor over the preset of yours you loaded or saved last, instead of making a second copy. It does not change your bar.")
-    self.applyBar:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", EDIT_X, 0)
+        end,
+        update = function() Tab:UpdateLoadedPreset() end,
+        loaded = function() local n = Tab.loadedPreset; return n and AV.UserPresets("resources")[n] ~= nil and n or nil end,
+    })
+    self.presetsMenu:SetPoint("BOTTOMRIGHT", editor, "BOTTOMRIGHT", 0, 2)
+    self.saveNote = UI.Text(editor, "Changes save as you go.", nil, UI.MUTED)
+    self.saveNote:SetPoint("BOTTOMLEFT", editor, "BOTTOMLEFT", EDIT_X, 6)
 
     self.built = true
     self.strip:Select(self.subTab)
@@ -1836,7 +2309,7 @@ function Tab:OnShow()
         self.draft = nil
     end
     if self.selectedId and not self.draft then self:LoadDraft() end
-    -- Undo changes needs a snapshot of the bar shown (the first bar chosen
+    -- Tab:Revert needs a snapshot of the bar shown (the first bar chosen
     -- here after a /reload had none, so changes, which show at once, could
     -- not be undone).
     local cfg = SavedConfig()
@@ -1849,5 +2322,5 @@ end
 NS:RegisterTab("resources", {
     build = function(page) Tab:Build(page) end,
     onShow = function(page) Tab:OnShow() end,
-    onHide = function() UI.CloseMenu() end,
+    onHide = function() UI.CloseMenu(); AV.ArtWindow:Close(true) end,
 })

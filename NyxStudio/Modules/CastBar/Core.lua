@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/CastBar/Core.lua
--- Last updated: December 5, 2026 8:44am Pacific
+-- Last updated: December 28, 2026 8:17pm Pacific
 --
 -- Starts the Cast Bar tool: sets up its per-character saved settings
 -- (NyxStudioCastBarDB, which is the bar's settings table), builds the bar
@@ -151,6 +151,7 @@ end
 function AC.ShouldHideBlizzard()
     local cfg = AC.CastBar and AC.CastBar.config
     return AC.HidesBlizzard() and AC.CastBar.frame ~= nil and type(cfg) == "table" and cfg.enabled ~= false
+        and not (AC.Appearances and AC.Appearances.NoBar())
 end
 
 -- Hides or lets through the game's player cast bar to match the setting.

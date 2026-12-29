@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/BarFrames.lua
--- Last updated: December 6, 2026 10:04pm Pacific
+-- Last updated: December 24, 2026 3:25am Pacific
 --
 -- Borders and Nyx fills for the Cast Bar and Resource Bars.
 --   AV.BORDER_STYLES     the nine borders (Media/Borders), each one
@@ -9,9 +9,12 @@
 --   AV.FixBorderSettings puts a bar's border settings in order (and
 --                        takes off art a bar may not use)
 --   AV.UI.BorderPicker   the Border part of the bars' Art sub-tab
--- The Nyx fills (Media/Frames/NyxFill_*) are added to the art picker's
--- list (category "Nyx Fills"): AV.NYX_FILLS, 75 of them; art saved with a
--- fill that is gone is taken off (AV.DropRemovedNyxFills).
+-- The Nyx fills are added to the art picker's list (category "Nyx
+-- Fills"): the animated fills (Shared/Art.lua, AV.NYX_FILL_ANIMS) and their
+-- dark backgrounds (Media/Backs/NyxBack_*, AV.NYX_BACKS, as "Nyx
+-- Background - <name>"). No still fills ship (AV.NYX_FILLS is empty); art
+-- saved with a fill or background that is gone is taken off
+-- (AV.DropRemovedNyxFills).
 --
 -- The painted frames of 1.5.50 and 1.5.51 were retired in 1.5.52 (they
 -- did not blend well). A bar saved with one keeps that frame's dark
@@ -148,6 +151,9 @@ function AV.FixBorderSettings(cfg, artFields, who)
     cfg.edgeSize = AV.ClampBorderSize(cfg.edgeSize)
     if type(cfg.edgeColor) ~= "table" then cfg.edgeColor = { 1, 1, 1, 1 } end
     cfg.edgeMatch = cfg.edgeMatch ~= false
+    -- edgeMatchBar: Match follows the bar and not its ring (Cast Bar,
+    -- Resource Bars).
+    if cfg.edgeMatchBar ~= true or not cfg.edgeMatch then cfg.edgeMatchBar = nil end
     return cfg
 end
 
@@ -202,6 +208,11 @@ local LABELS = {
     BloodElf = "Blood Elf", VoidElf = "Void Elf", DarkIron = "Dark Iron", KulTiran = "Kul Tiran",
     DemonHunter = "Demon Hunter", DeathKnight = "Death Knight", LightVoid = "Light and Void",
     Sands = "Sands of Time", Jade = "Jade Mist", Ice = "Frost",
+    AboveTheClouds = "Above the Clouds", FrostAndFlame = "Frost and Flame", InkAndBlade = "Ink and Blade",
+    FortunesToss = "Fortune's Toss", HammersOfLight = "Hammers of Light", TrickstersFan = "Trickster's Fan",
+    ReapersArc = "Reaper's Arc",
+    -- The one still fill left (December 14, 2026) needs no number.
+    Neutral3 = "Neutral",
 }
 
 -- Returns the place of fill name among the shipped fills of its family
@@ -225,7 +236,9 @@ local function PlainLabel(name)
     if LABELS[name] then return LABELS[name] end
     local base, num = name:match("^(%a+)(%d+)$")
     if base then return (LABELS[base] or base) .. " " .. (FamilyRank(name, base) or num) end
-    return name
+    -- A scene's name in capitals is spaced out: "MoltenSteel" shows as
+    -- "Molten Steel".
+    return (name:gsub("(%l)(%u)", "%1 %2"))
 end
 
 -- Returns a developer table (renameArt, removeArt or reviseArt) entry
@@ -256,17 +269,14 @@ function AV.NyxFillFlag(fill)
     return nil
 end
 
--- The Nyx fills in the order the picker lists them: the grays made for
--- tinting, then themes, then classes. Each is a 512 x 64 file in
--- Media/Frames (NyxFill_<key>.tga) that repeats end to end.
-AV.NYX_FILLS = {
-    "Neutral1", "Neutral2", "Neutral3", "Neutral4",
-    "Fire3", "Fire4", "Fire5", "Fel1", "Fel2", "Fel3", "Void1", "Void2", "Void3", "Nature3", "Nature4", "Arcane3", "Arcane4", "Ice3", "Ice4", "Ice5",
-    "Unholy1", "Unholy2", "Blood1", "Blood2", "Moon1", "Moon2", "Moon3", "Sun1", "Sun2", "Stars1", "Stars2", "Holy1", "Holy2",
-    "Storm1", "Storm2", "Earth1", "Earth2", "Water1", "Water2", "Sands1", "Sands2", "Jade1", "Jade2", "Venom3", "Venom4", "Titan1", "Titan2", "LightVoid1", "LightVoid2",
-    "DeathKnight1", "DeathKnight2", "DemonHunter2", "DemonHunter3", "Druid1", "Druid2", "Evoker1", "Evoker2", "Hunter1", "Hunter2", "Mage1", "Mage2", "Monk1", "Monk2",
-    "Paladin2", "Paladin3", "Priest2", "Priest3", "Rogue2", "Rogue3", "Shaman2", "Shaman3", "Warlock1", "Warlock2", "Warrior1", "Warrior2",
-}
+-- The still Nyx fills (Media/Frames/NyxFill_<key>.tga, 512 x 64, repeating
+-- end to end), in the order the picker lists them. Since December 14,
+-- 2026 only Neutral ships: a gray made for tinting, and the fill of the
+-- buff bars' default appearance (BuffBars.lua, BB.CreateDefaultConfig).
+-- The others were removed once the animated fills could be held still
+-- (AV.FillAnimsStill); their files are in the project's _Shelf folder, and
+-- saved art that used one is taken off at load.
+AV.NYX_FILLS = { "Neutral3" }
 
 --------------------------------------------------------------------------
 -- Nyx fills in the art picker
@@ -301,9 +311,10 @@ function AV.NyxFillNames()
     return out
 end
 
--- Returns true when there is at least one Nyx fill to pick.
+-- Returns true when there is at least one Nyx fill to pick (still or
+-- animated).
 function AV.HasNyxFills()
-    return #AV.NyxFillNames() > 0
+    return #AV.NyxFillNames() > 0 or #(AV.NYX_FILL_ANIMS or {}) > 0
 end
 
 -- Returns true when an art value is in the Nyx fills' folder.
@@ -317,30 +328,85 @@ function AV.IsNyxArt(value)
     return InFillFolder(value) and AV.NyxFillNameFromPath(value) ~= nil
 end
 
--- Returns true when an art value points into the Nyx fills' folder at a
--- file that no longer ships (a removed fill or a retired painted frame).
+-- Returns true when an art value is in folder path (case and slashes
+-- ignored).
+local function InFolder(value, path)
+    value = tostring(value or ""):lower():gsub("/", "\\")
+    return path ~= nil and value:find(path:lower(), 1, true) == 1
+end
+
+-- Returns true when an art value points into a Nyx fill folder at a file
+-- that no longer ships: a removed fill or a retired painted frame, an
+-- archived animated fill (Media/FillAnims), or an archived background
+-- (Media/Backs).
 function AV.IsRemovedNyxFill(value)
-    return type(value) == "string" and InFillFolder(value) and AV.NyxFillNameFromPath(value) == nil
+    if type(value) ~= "string" then return false end
+    if InFillFolder(value) then return AV.NyxFillNameFromPath(value) == nil end
+    if InFolder(value, AV.FILL_ANIM_PATH) then return AV.FillAnimOf == nil or AV.FillAnimOf(value) == nil end
+    if InFolder(value, AV.BACK_PATH) then
+        local name = value:gsub("/", "\\"):match("[Bb]acks\\NyxBack_(%w+)$")
+        for _, b in ipairs(AV.NYX_BACKS or {}) do if b == name then return false end end
+        return true
+    end
+    return false
+end
+
+-- The tool each saved table belongs to, for the chat lines below.
+AV.ART_TOOL_NAMES = {
+    NyxStudioDB = "NyxStudio", NyxStudioCooldownsDB = "Trackers", NyxStudioViewerDB = "Texture Viewer",
+    NyxStudioThemesDB = "Themes", NyxStudioCastBarDB = "Cast Bar", NyxStudioResourcesDB = "Resource Bars",
+}
+
+-- Returns a removed fill's name for a chat line, from its path (or a
+-- Cast Bar stage texture's fill name): "Nebula (animated fill)",
+-- "Nebula (background)" or "Fire1 (fill)".
+function AV.RemovedFillName(value)
+    local s = tostring(value or ""):gsub("/", "\\")
+    local base = (s:match("([^\\]+)$") or s):gsub("%.%w+$", "")
+    local name = base:match("^NyxFillAnim_(.+)$")
+    if name then return name .. " (animated fill)" end
+    name = base:match("^NyxBack_(.+)$")
+    if name then return name .. " (background)" end
+    return (base:match("^NyxFill_(.+)$") or base) .. " (fill)"
+end
+
+-- Says where in a saved list a removed fill was: the list's key.
+local function ListName(key)
+    key = tostring(key or ""):lower()
+    if key:find("recent", 1, true) then return "recent picks" end
+    if key:find("fav", 1, true) then return "favorites" end
+    return "a saved list"
 end
 
 -- Takes every removed Nyx fill off the saved settings under root: a list
 -- entry (favorites, recent picks) that is a removed fill is taken out of
 -- its list; any other table whose value is one loses its picture (value
 -- and the barOK mark set to nil); a Cast Bar stage texture naming a fill
--- that is gone is cleared. Returns how many were taken off.
-function AV.DropRemovedNyxFills(root)
+-- that is gone is cleared. Returns how many were taken off. found
+-- (optional) gets one { tool, where, fill } per fill taken off: tool as
+-- given, where the name of the bar (or other piece) it was on, or the
+-- list it was in, when known, and fill its name (AV.RemovedFillName).
+function AV.DropRemovedNyxFills(root, found, tool)
     local count, seen = 0, {}
-    local function walk(t, depth)
+    local function note(where, value)
+        if found then found[#found + 1] = { tool = tool, where = where, fill = AV.RemovedFillName(value) } end
+    end
+    local function walk(t, depth, owner, key)
         if type(t) ~= "table" or seen[t] or depth > 20 then return end
         seen[t] = true
+        -- A piece's own name (a bar's, a tracker's); an art table's name
+        -- is its picture's, so it doesn't count.
+        if type(t.name) == "string" and t.name ~= "" and t.value == nil then owner = t.name end
         for i = #t, 1, -1 do
             local e = t[i]
             if type(e) == "table" and AV.IsRemovedNyxFill(e.value) then
+                note(ListName(key), e.value)
                 table.remove(t, i)
                 count = count + 1
             end
         end
         if AV.IsRemovedNyxFill(t.value) then
+            note(owner, t.value)
             t.value, t.barOK = nil, nil
             count = count + 1
         end
@@ -349,15 +415,16 @@ function AV.DropRemovedNyxFills(root)
         for i = 1, 4 do
             local v = t["stageArt" .. i]
             if type(v) == "string" and not AV.NYX_FILL_WIDTHS[v] then
+                note(owner and (owner .. ", stage " .. i) or ("stage " .. i), v)
                 t["stageArt" .. i] = nil
                 count = count + 1
             end
         end
-        for _, v in pairs(t) do
-            if type(v) == "table" then walk(v, depth + 1) end
+        for k, v in pairs(t) do
+            if type(v) == "table" then walk(v, depth + 1, owner, k) end
         end
     end
-    walk(root, 0)
+    walk(root, 0, nil, nil)
     return count
 end
 
@@ -365,26 +432,76 @@ end
 AV.ART_SAVED_TABLES = { "NyxStudioDB", "NyxStudioCooldownsDB", "NyxStudioViewerDB", "NyxStudioThemesDB",
     "NyxStudioCastBarDB", "NyxStudioResourcesDB" }
 
+-- How many fills the chat lines name one by one; past it, one line says
+-- how many more.
+AV.REMOVED_FILL_LINES = 8
+
 -- Runs AV.DropRemovedNyxFills over every saved table and says so in chat
--- when anything was taken off. Returns the count.
+-- when anything was taken off, naming each fill and where it was
+-- (requested December 16, 2026: the count alone didn't say what to pick
+-- again). Returns the count and the list of what came off.
 function AV.DropRemovedNyxFillsEverywhere()
-    local n = 0
+    local n, found = 0, {}
     for _, name in ipairs(AV.ART_SAVED_TABLES) do
-        n = n + AV.DropRemovedNyxFills(_G[name])
+        n = n + AV.DropRemovedNyxFills(_G[name], found, AV.ART_TOOL_NAMES[name] or name)
     end
     if n > 0 and NS.Print then
-        NS.Print(("took off %d Nyx fill%s that no longer ship%s; new fills are coming."):format(n, n == 1 and "" or "s", n == 1 and "s" or ""))
+        NS.Print(("took off %d Nyx fill%s that no longer ship%s; %s plain fill now:")
+            :format(n, n == 1 and "" or "s", n == 1 and "s" or "", n == 1 and "that bar shows its" or "those bars show their"))
+        for i, f in ipairs(found) do
+            if i > AV.REMOVED_FILL_LINES then
+                print(("    and %d more."):format(#found - AV.REMOVED_FILL_LINES))
+                break
+            end
+            local where = f.where and (f.tool .. ", " .. f.where) or f.tool
+            print(("    %s: %s"):format(where, f.fill))
+        end
     end
-    return n
+    return n, found
+end
+
+-- The dark bar backgrounds painted with the animated fills (Media/Backs,
+-- NyxBack_<name>.tga, 512 x 64): one for each animated fill, by the same
+-- name.
+AV.BACK_PATH = "Interface\\AddOns\\NyxStudio\\Media\\Backs\\"
+AV.NYX_BACKS = {}
+for _, a in ipairs(AV.NYX_FILL_ANIMS or {}) do AV.NYX_BACKS[#AV.NYX_BACKS + 1] = a.name end
+
+-- Returns the texture path of Nyx background name.
+function AV.NyxBackPath(name)
+    return AV.BACK_PATH .. "NyxBack_" .. tostring(name)
 end
 
 -- Adds every Nyx fill to the art presets (AV.ArtPresets) once, as
--- "Nyx Fill - <name>" in AV.NYX_FILL_CATEGORY, with its shape.
+-- "Nyx Fill - <name>" in AV.NYX_FILL_CATEGORY, with its shape, and every
+-- Nyx background as "Nyx Background - <name>".
 function AV.RegisterNyxFills()
     if not AV.ArtPresets then return end
     local have = {}
     for _, p in ipairs(AV.ArtPresets) do have[p.name] = true end
     for _, p in ipairs(AV.ArtPresets) do if p.nyxFill then have[p.nyxFill] = true end end
+    for _, p in ipairs(AV.ArtPresets) do if p.nyxBack then have["BACK:" .. p.nyxBack] = true end end
+    for _, p in ipairs(AV.ArtPresets) do if p.nyxAnim then have["ANIM:" .. p.nyxAnim] = true end end
+    -- The animated fills (Shared/Art.lua), as "Nyx Animated - <name>",
+    -- shaped like one frame.
+    for _, a in ipairs(AV.NYX_FILL_ANIMS or {}) do
+        if not have["ANIM:" .. a.name] then
+            table.insert(AV.ArtPresets, {
+                name = "Nyx Animated - " .. PlainLabel(a.name), category = AV.NYX_FILL_CATEGORY, kind = "TEXTURE",
+                value = AV.FillAnimPath(a.name), width = AV.FILL_ANIM_W, height = AV.FILL_ANIM_H,
+                nyx = true, nyxAnim = a.name,
+            })
+        end
+    end
+    for _, back in ipairs(AV.NYX_BACKS) do
+        if not have["BACK:" .. back] then
+            table.insert(AV.ArtPresets, {
+                name = "Nyx Background - " .. PlainLabel(back), category = AV.NYX_FILL_CATEGORY, kind = "TEXTURE",
+                value = AV.NyxBackPath(back), width = 512, height = AV.NYX_FILL_HEIGHT,
+                nyx = true, nyxBack = back,
+            })
+        end
+    end
     for _, fill in ipairs(AV.NyxFillNames()) do
         if not have[fill] then
             table.insert(AV.ArtPresets, {
@@ -584,18 +701,13 @@ function AV.TintRing(ring, c)
     end
 end
 
--- Returns the menu choices for the ring art.
-function AV.RingArtChoices()
-    local out = { { value = "DEFAULT", text = "Nyx ring" } }
-    for _, k in ipairs(AV.RELIC_RINGS) do out[#out + 1] = { value = k, text = k .. " relic" } end
-    return out
-end
-
--- Returns a ring art key in order: "DEFAULT" or a relic's name.
+-- Returns a ring art key in order: "DEFAULT", a relic's name, or a key of
+-- Shared/Edges.lua.
 function AV.CleanRingArt(v)
     for _, k in ipairs(AV.RELIC_RINGS) do
         if v == k then return v end
     end
+    if AV.EdgeEntry and AV.EdgeEntry(v) then return v end
     return "DEFAULT"
 end
 
@@ -605,15 +717,45 @@ function AV.CleanRingGlow(v)
     return "NONE"
 end
 
--- Puts a relic ring on texture ring, centred on icon (iconSize across).
--- Returns true when it was set.
-function AV.ApplyRelicRing(ring, art, icon, iconSize)
-    if AV.CleanRingArt(art) == "DEFAULT" then return false end
-    pcall(ring.SetAtlas, ring, "Relic-" .. art .. "-Slot")
+-- Returns true for a relic ring's name.
+local function IsRelic(art)
+    for _, k in ipairs(AV.RELIC_RINGS) do
+        if art == k then return true end
+    end
+    return false
+end
+
+-- Puts ring art other than NyxStudio's own ring on texture ring, centred on
+-- icon (w across, h tall): a relic ring (round icons), a border or a
+-- painted ring (Shared/Edges.lua). Returns true when it was set.
+function AV.ApplyRingArt(ring, art, icon, w, h, round)
+    local e = AV.EdgeFor and AV.EdgeFor(round, art)
+    local size
+    if e then
+        pcall(ring.SetTexture, ring, AV.EdgeFile(e, round))
+        ring:SetTexCoord(0, 1, 0, 1)
+        size = e.size
+    elseif round and IsRelic(art) then
+        pcall(ring.SetAtlas, ring, "Relic-" .. art .. "-Slot")
+        size = AV.RELIC_RING_SIZE
+    else
+        return false
+    end
     ring:ClearAllPoints()
-    ring:SetSize(iconSize * AV.RELIC_RING_SIZE, iconSize * AV.RELIC_RING_SIZE)
+    ring:SetSize(w * size, (h or w) * size)
     ring:SetPoint("CENTER", icon, "CENTER", 0, 0)
     return true
+end
+
+-- Puts any ring art, NyxStudio's ring too, on texture ring round icon.
+function AV.PlaceIconRing(ring, icon, w, h, round, art)
+    if AV.ApplyRingArt(ring, art, icon, w, h, round) then return end
+    local fit = AV.ICON_RINGS[round and "ROUND" or "SQUARE"]
+    pcall(ring.SetTexture, ring, fit.texture)
+    ring:SetTexCoord(0, 1, 0, 1)
+    ring:ClearAllPoints()
+    ring:SetSize(w * fit.size, h * fit.size)
+    ring:SetPoint("CENTER", icon, "CENTER", w * fit.size * fit.x, h * fit.size * fit.y)
 end
 
 local RingGlow = {}
@@ -638,7 +780,7 @@ end
 -- its ring shown and a relic ring chosen. A relic ring has no glow and no
 -- other border.
 function AV.RelicIsBorder(round, art, showRing)
-    return (round and showRing and AV.CleanRingArt(art) ~= "DEFAULT") and true or false
+    return (round and showRing and IsRelic(art)) and true or false
 end
 
 -- Returns the width of an icon's outline (where its glow starts): the
@@ -648,8 +790,9 @@ end
 function AV.RingGlowEdge(round, art, iconSize, showRing, border)
     local edge = iconSize + 2 * (border or 0)
     if showRing then
-        local key = round and ((AV.CleanRingArt(art) ~= "DEFAULT") and "RELIC" or "ROUND") or "SQUARE"
-        edge = math.max(edge, iconSize * AV.RING_EDGE[key])
+        local e = AV.EdgeFor and AV.EdgeFor(round, art)
+        local key = round and (IsRelic(art) and "RELIC" or "ROUND") or "SQUARE"
+        edge = math.max(edge, iconSize * (e and e.edge or AV.RING_EDGE[key]))
     end
     return edge
 end
@@ -708,6 +851,8 @@ AV.BORDER_PICK_SAMPLE_W, AV.BORDER_PICK_SAMPLE_H = 84, 10
 -- The edge size the samples are drawn at.
 AV.BORDER_PICK_SAMPLE_SIZE = 10
 
+AV.MATCH_BAR_TIP = "Takes the bar's own color: its fill color, or the main color of a painted fill."
+
 -- opts:
 --   x, y, w, h            where the picker sits in parent
 --   get(), set(key)       the border in the draft (nil: none)
@@ -717,6 +862,9 @@ AV.BORDER_PICK_SAMPLE_SIZE = 10
 --   matchColor()          the colour Match uses (r, g, b)
 --   matchLabel            the Match check's text
 --   matchWhat             what Match follows, for the note ("the ring color")
+--   getMatchBar(), setMatchBar(on), barColor()   optional: a second check,
+--                         "Match the bar", for a border that can follow
+--                         the ring or the bar (only one is ever on)
 --   noneNote              the note and tooltip for None (optional)
 --   changed()             runs after any change
 -- Returns the picker; picker:Sync() redraws it from the draft.
@@ -737,7 +885,7 @@ function AV.UI.BorderPicker(parent, opts)
     local function Enable(w, on)
         if w.swatch then pcall(w.swatch.SetEnabled, w.swatch, on) end
         if w.slider then pcall(w.slider.SetEnabled, w.slider, on) end
-        if w == p.match then w:SetEnabled(on) end
+        if w == p.match or w == p.matchBar then w:SetEnabled(on) end
         w:SetAlpha(on and 1 or UI.DISABLED_ALPHA)
     end
 
@@ -746,12 +894,24 @@ function AV.UI.BorderPicker(parent, opts)
         Changed()
     end)
     p.colorLabel = UI.Row(p, 0, "Color", p.swatch, 0, 80)
-    p.match = UI.Check(p, opts.matchLabel or "Match the ring color", function() return opts.getMatch() end, function(v)
+    p.match = UI.Check(p, opts.matchLabel or "Match the ring color", function()
+        return opts.getMatch() and not (opts.getMatchBar and opts.getMatchBar())
+    end, function(v)
         opts.setMatch(v and true or false)
+        if opts.setMatchBar then opts.setMatchBar(false) end
         Changed()
     end)
     p.match:SetPoint("TOPLEFT", p, "TOPLEFT", 224, -2)
-    UI.Tooltip(p.match, "Match", "The border takes the bar's ring color (on a resource bar, its color scheme's ring color, or its fill color), so a color scheme from the Colors tab colors the border too.")
+    UI.Tooltip(p.match, opts.matchLabel or "Match the ring color", opts.matchTip or "The border takes the ring's color, so a color scheme colors the border too.")
+    if opts.setMatchBar then
+        p.matchBar = UI.Check(p, "Match the bar", function() return opts.getMatch() and opts.getMatchBar() end, function(v)
+            opts.setMatchBar(v and true or false)
+            opts.setMatch(v and true or false)
+            Changed()
+        end)
+        p.matchBar:SetPoint("LEFT", p.match, "LEFT", 176, 0)
+        UI.Tooltip(p.matchBar, "Match the bar", AV.MATCH_BAR_TIP)
+    end
 
     p.size = UI.Slider(p, 160, AV.BORDER_SIZE_MIN, AV.BORDER_SIZE_MAX, 1, function() return AV.ClampBorderSize(opts.getSize()) end,
         function(v)
@@ -804,14 +964,17 @@ function AV.UI.BorderPicker(parent, opts)
         local style = AV.BorderStyle(key)
         self.swatch:Refresh()
         self.match:Refresh()
+        if self.matchBar then self.matchBar:Refresh() end
         self.size:Refresh()
         local match = opts.getMatch()
-        local mr, mg, mb = opts.matchColor()
+        local onBar = self.matchBar ~= nil and opts.getMatchBar() and true or false
+        local mr, mg, mb = (onBar and opts.barColor or opts.matchColor)()
         local cfg = { edgeStyle = key, edgeMatch = match, edgeColor = { opts.getColor() } }
         local r, g, b = AV.BorderColor(cfg, mr, mg, mb)
         local takesColour = style ~= nil and style.tint ~= false
         Enable(self.swatch, takesColour and not match)
         Enable(self.match, takesColour)
+        if self.matchBar then Enable(self.matchBar, takesColour) end
         Enable(self.size, style ~= nil)
         self.colorLabel:SetAlpha(takesColour and not match and 1 or UI.DISABLED_ALPHA)
         self.sizeLabel:SetAlpha(style and 1 or UI.DISABLED_ALPHA)
@@ -820,7 +983,7 @@ function AV.UI.BorderPicker(parent, opts)
         elseif not takesColour then
             self.note:SetText(key .. ": always black, so it takes no color.")
         else
-            self.note:SetText(key .. (match and (", matching " .. (opts.matchWhat or "the bar's colors") .. ".") or ", in its own color."))
+            self.note:SetText(key .. (match and (", matching " .. (onBar and "the bar" or opts.matchWhat or "the bar's colors") .. ".") or ", in its own color."))
         end
         -- Samples: every border in the colour the bar would use.
         for _, cell in ipairs(self.cells) do

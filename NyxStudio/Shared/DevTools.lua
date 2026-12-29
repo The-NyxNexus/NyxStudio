@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/DevTools.lua
--- Last updated: November 30, 2026 1:55am Pacific
+-- Last updated: December 24, 2026 2:45am Pacific
 --
 -- Developer mode: tools for the addon's author only, switched with
 -- /studio dev (NyxStudioDB.devMode, account-wide, off by default). While
@@ -323,6 +323,7 @@ end
 -- in developer mode.
 function AV.PresetLabel(entry)
     local name = tostring(entry and entry.name or "")
+    name = AV.PlainModelName(name) or name
     if entry and AV.DevMode() then
         if entry.devRemove then name = name .. " (remove)" end
         if entry.devRevise then name = name .. " (revise)" end

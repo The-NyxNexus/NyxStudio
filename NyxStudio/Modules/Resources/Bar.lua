@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Resources/Bar.lua
--- Last updated: December 6, 2026 11:49pm Pacific
+-- Last updated: December 29, 2026 10:55am Pacific
 --
 -- One resource bar on screen. Builds its frames (a 3D model background, an
 -- optional 2D art layer, a fill that is either smooth or a row of pips,
@@ -100,6 +100,10 @@ function AR.CreateDefaultBarConfig(id)
         -- How solid the fill is, from AR.FILL_OPACITY_MIN to 1. Below 1
         -- the backdrop art and the background show through it.
         fillOpacity = 1,
+        -- How the fill gets to a new amount: "GLIDE" (slides there) |
+        -- "JUMP" (at once) | "DRAIN" (at once, and the part that was
+        -- spent drains away behind it).
+        motion = "GLIDE",
         bgColor = { 0, 0, 0, 0.6 },     -- plain black, 60% solid (AV.DEFAULT_BAR_BG)
         -- The spark rides the moving edge of a smooth fill. A pip bar has no
         -- single edge and never shows one.
@@ -202,11 +206,31 @@ function AR.FillConfigDefaults(cfg)
     if type(cfg.fillColor) ~= "table" then cfg.fillColor = { 0.2, 0.4, 1.0, 1 } end
     if type(cfg.fillColor2) ~= "table" then cfg.fillColor2 = CopyColor(cfg.fillColor) end
     if cfg.fillBlend == nil then cfg.fillBlend = false end
+    -- The big cooldown look (Modules/Resources/Boost.lua).
+    if type(cfg.boost) ~= "table" then cfg.boost = {} end
+    local bo = cfg.boost
+    bo.enabled = bo.enabled == true
+    if type(bo.cooldownID) ~= "number" then bo.cooldownID = nil end
+    if type(bo.fillColor) ~= "table" then bo.fillColor = { 1, 0.78, 0.25, 1 } end
+    if type(bo.fillColor2) ~= "table" then bo.fillColor2 = { 1, 0.35, 0.1, 1 } end
+    bo.blend = bo.blend ~= false
+    if bo.fillArt ~= nil and type(bo.fillArt) ~= "table" then bo.fillArt = nil end
+    -- The glow: on unless turned off, white unless tinted, its shape on a
+    -- smooth bar, and whether it pulses.
+    bo.glow = bo.glow ~= false
+    if type(bo.glowColor) ~= "table" then bo.glowColor = { 1, 1, 1, 1 } end
+    bo.glowShape = AR.BoostGlowShape and AR.BoostGlowShape(bo.glowShape).key or bo.glowShape
+    bo.glowPulse = bo.glowPulse == true
+    bo.glowMatch = bo.glowMatch == true
     -- The blend runs along the bar unless set to the other direction.
     if cfg.fillGradientDir ~= "HORIZONTAL" and cfg.fillGradientDir ~= "VERTICAL" then cfg.fillGradientDir = nil end
     -- Layer order was removed: the art layer is always in front.
     cfg.artLayerOrder = nil
     cfg.fillOpacity = math.max(AR.FILL_OPACITY_MIN, math.min(1, tonumber(cfg.fillOpacity) or 1))
+    -- Smooth unless set otherwise, on bars saved before the setting too.
+    if cfg.motion ~= "JUMP" and cfg.motion ~= "DRAIN" then cfg.motion = "GLIDE" end
+    -- A liquid fill (Liquid.lua).
+    if AR.CleanLiquid then AR.CleanLiquid(cfg) end
     if type(cfg.bgColor) ~= "table" then cfg.bgColor = { 0, 0, 0, 0.6 } end
     if type(cfg.model) ~= "table" then cfg.model = { kind = "NONE", id = 0 } end
     -- A kind the bar cannot show (such as a saved creature) loads as none.
@@ -236,6 +260,7 @@ function AR.FillConfigDefaults(cfg)
     if cfg.sparkShowMode == nil then cfg.sparkShowMode = "ALWAYS" end
     if not AR.SPARK_SIZES[cfg.sparkSize] then cfg.sparkSize = "REGULAR" end
     if cfg.artLayerFill ~= "REVEAL" then cfg.artLayerFill = nil end
+    if cfg.animShapeFree ~= true then cfg.animShapeFree = nil end
     if cfg.orientation == nil then cfg.orientation = "HORIZONTAL" end
     if cfg.growth == nil then cfg.growth = "FORWARD" end
     AR.FillBadgeDefaults(cfg)
@@ -304,6 +329,18 @@ end
 
 -- Gives cfg.badge every setting it is missing and puts any setting with
 -- a value the badge cannot use back to its default.
+-- A bar switched to Devourer Souls shows the number of souls on its
+-- icon (the Void Metamorphosis icon with the amount on it), since up to
+-- 50 is hard to read from the fill alone. Requested December
+-- 14, 2026. Only the badge's show, inside and text change; everything
+-- else stays the player's.
+function AR.SoulCountBadge(cfg)
+    if type(cfg) ~= "table" or cfg.resource ~= "DEVOURER_SOULS" then return false end
+    local b = AR.FillBadgeDefaults(cfg)
+    b.show, b.inside, b.text = true, "ICON", "VALUE"
+    return true
+end
+
 function AR.FillBadgeDefaults(cfg)
     if type(cfg.badge) ~= "table" then cfg.badge = {} end
     local b, d = cfg.badge, AR.CreateDefaultBadgeConfig()
@@ -430,6 +467,11 @@ function AR.CreateBar(id, config, opts)
     bar.fillTexture = NewFillTexture(frame)
     bar.fillTexture2 = NewFillTexture(frame)
     bar.fillTexture2:Hide()
+    -- The spent part of a Drain bar, under the fill (see "Movement").
+    bar.trailTexture = frame:CreateTexture(nil, "ARTWORK", nil, -1)
+    bar.trailTexture2 = frame:CreateTexture(nil, "ARTWORK", nil, -1)
+    bar.trailTexture:Hide()
+    bar.trailTexture2:Hide()
 
     -- A status bar for values the game keeps secret (see "Secret values"
     -- below). It takes such values directly, so no math runs on them.
@@ -509,6 +551,14 @@ function AR.CreateBar(id, config, opts)
     secretBar2:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
     secretBar2:Hide()
     bar.secretBar2 = secretBar2
+    -- The spent part of a Drain bar while the value is secret.
+    bar.trailBars = {}
+    for i = 1, 2 do
+        local sb = CreateFrame("StatusBar", nil, frame)
+        sb:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
+        sb:Hide()
+        bar.trailBars[i] = sb
+    end
 
     if not bar.isPreview then
         bar:SetupDragging()
@@ -553,15 +603,41 @@ function Bar:SetupDragging()
     local frame = self.frame
     frame:SetMovable(true)
     frame:RegisterForDrag("LeftButton")
+    -- Other pieces snap to it, and the Nudge window reads what it is
+    -- snapped to (Shared/Snap.lua).
+    AV.Snap.Register(frame, function() return self.config end)
     frame:SetScript("OnDragStart", function(f)
+        if AV.MoveMode and AV.MoveMode.TakeDrag(f) then return end
         if self:IsUnlocked() then
             self.dragFromX, self.dragFromY = f:GetCenter()
+            self.dragLastX, self.dragLastY = self.dragFromX, self.dragFromY
             f:StartMoving()
+            AV.Snap.Begin(f)
+            -- The rest of its group follows while it is dragged (December
+            -- 20, 2026: they jumped there when it was let go).
+            local gid = self.config.groupId
+            local group = gid and AR.GetGroup and AR.GetGroup(gid)
+            if group and group.moveTogether ~= false and AR.MoveGroup then
+                -- Its own driver: the bar's frame runs test values.
+                self.dragDriver = self.dragDriver or CreateFrame("Frame")
+                self.dragDriver:SetScript("OnUpdate", function()
+                    local x, y = f:GetCenter()
+                    if not (x and self.dragLastX) then return end
+                    local dx, dy = x - self.dragLastX, y - self.dragLastY
+                    if math.abs(dx) > 0.01 or math.abs(dy) > 0.01 then
+                        AR.MoveGroup(gid, dx, dy, self.config.id)
+                        self.dragLastX, self.dragLastY = x, y
+                    end
+                end)
+            end
         end
     end)
     frame:SetScript("OnDragStop", function(f)
+        if AV.MoveMode and AV.MoveMode.DropDrag(f) then return end
         f:StopMovingOrSizing()
         if cursorOwner == f and not (f.IsMouseOver and f:IsMouseOver()) then AR.ResetMoveCursor() end
+        -- Snapping (Shared/Snap.lua) may move it and attach it first.
+        AV.Snap.Before(f, self.config)
         -- The offset is stored against the configured target, not the
         -- frame the drag reports, then the bar is anchored to it again.
         AV.SaveDraggedOffset(f, self.config)
@@ -570,12 +646,15 @@ function Bar:SetupDragging()
         -- moveTogether is false.
         local gid = self.config.groupId
         local group = gid and AR.GetGroup and AR.GetGroup(gid)
-        if group and group.moveTogether ~= false and self.dragFromX and AR.MoveGroup then
+        if self.dragDriver then self.dragDriver:SetScript("OnUpdate", nil) end
+        if group and group.moveTogether ~= false and self.dragLastX and AR.MoveGroup then
+            -- What is left since the last frame (a snap on letting go).
             local x, y = f:GetCenter()
-            if x then AR.MoveGroup(gid, x - self.dragFromX, y - self.dragFromY, self.config.id) end
+            if x then AR.MoveGroup(gid, x - self.dragLastX, y - self.dragLastY, self.config.id) end
         end
-        self.dragFromX, self.dragFromY = nil, nil
+        self.dragFromX, self.dragFromY, self.dragLastX, self.dragLastY = nil, nil, nil, nil
         if AR.OnBarMoved then pcall(AR.OnBarMoved, self) end
+        if AR.RefreshGroupBoxes then AR.RefreshGroupBoxes() end
     end)
 end
 
@@ -745,13 +824,16 @@ function Bar:RefreshLock()
     end
     local unlocked = self:IsUnlocked()
     self.frame:EnableMouse(unlocked)
+    local kind = AR.IsPipGroup(self.config) and "Pip groups" or "Resource bars"
+    self.moverColor = AV.UI.MoverColor(kind)
     self:ApplyOffShown()
     if not unlocked and cursorOwner == self.frame then AR.ResetMoveCursor() end
     -- The green border marks a bar only while Move mode is on. A bar
     -- that is merely unlocked keeps its own border.
     if self.barFrame then self:ApplyFrameArt() end
     if self:ShowsMoveBorder() then
-        self.frame:SetBackdropBorderColor(AV.UI.MOVER_TEAL[1], AV.UI.MOVER_TEAL[2], AV.UI.MOVER_TEAL[3], 1)
+        local c = self.moverColor
+        self.frame:SetBackdropBorderColor(c[1], c[2], c[3], AR.IsPipGroup(self.config) and 0 or 1)
     else
         -- A border replaces the thin edge, which stays invisible.
         self.frame:SetBackdropBorderColor(0, 0, 0, AR.ThinEdgeAlpha(self.config))
@@ -761,7 +843,38 @@ function Bar:RefreshLock()
     -- name is left off its plate.
     local eachPip = AR.IsPipArtBar(self.config) and AR.MoveOptions().eachPip
     local id = self.config.id
+    local cfg = self.config
+    local bar = self
     AV.UI.ShowMoverPlate(self.frame, self:ShowsMoveBorder(), eachPip and "" or (self.config.name or "Resource bar"), {
+        -- What Move Mode can do with it (Shared/MoveMode.lua).
+        key = "res:" .. tostring(id),
+        kind = kind,
+        size = bar:MoveSize(),
+        -- Its size is part of its appearance, which other characters using
+        -- it share; the panel says so.
+        shared = function() return AR.Library and AR.Library.OtherUsers(cfg.libraryId) or nil end,
+        remove = function()
+            if AR.Tab and AR.Tab.built then AR.Tab:DeleteBar(id) else AR.DeleteBar(id) end
+            AR.RefreshGroupBoxes()
+            if AR.OnGroupsChanged then pcall(AR.OnGroupsChanged) end
+        end,
+        -- Not loaded on this spec or hero talent: a faint ghost in Move
+        -- mode that nothing snaps to, like a piece turned off (December
+        -- 20, 2026).
+        loaded = function() return AR.LoadsNow(cfg) end,
+        shown = {
+            get = function() return cfg.enabled ~= false end,
+            set = function(on)
+                if AR.Tab and AR.Tab.SetBarShown and AR.Tab.built then AR.Tab:SetBarShown(id, on)
+                else cfg.enabled = on and true or false; AR.ApplyConfig(id) end
+            end,
+        },
+        rename = function(name)
+            cfg.name = name
+            AR.ApplyConfig(id)
+            if AR.Tab and AR.Tab.built and AR.Tab.RefreshList then pcall(AR.Tab.RefreshList, AR.Tab) end
+            return name
+        end,
         open = function()
             local AP = NS:Module("pips")
             if AR.IsPipGroup(AR.db and AR.db.bars[id]) and AP.Tab then
@@ -775,8 +888,48 @@ function Bar:RefreshLock()
     if self.UpdateMoveHandles then self:UpdateMoveHandles() end
 end
 
--- Shows the bar when it is on, and also in Move mode when it is off,
--- under the dark "Off" cover so it can still be placed.
+-- Returns how Move Mode resizes this bar (opts.size, Shared/MoveMode.lua).
+-- A bar takes a width and a height; with a painted moving fill it keeps
+-- its 16:1 shape unless the player sized it freely. A pip group grows as
+-- one: pips, spaces and backings together.
+function Bar:MoveSize()
+    if self.moveSize then return self.moveSize end
+    local bar, start = self, nil
+    self.moveSize = {
+        get = function() return bar.frame:GetWidth(), bar.frame:GetHeight() end,
+        begin = function()
+            start = AR.IsPipGroup(bar.config) and { pip = NS.UI.Copy(NS:Module("pips").Settings(bar.config)), w = bar.frame:GetWidth(), h = bar.frame:GetHeight() } or nil
+        end,
+        keep = function()
+            local cfg = bar.config
+            return AR.IsPipGroup(cfg) or (AR.UsesAnimatedFill(cfg) and not cfg.animShapeFree)
+        end,
+        set = function(w, h)
+            local cfg = bar.config
+            if start then
+                -- From how it was at the start of the pull each time, so
+                -- rounding never adds up.
+                cfg.pip = NS.UI.Copy(start.pip)
+                NS:Module("pips").ScaleAll(cfg, math.max(w / math.max(1, start.w), h / math.max(1, start.h)))
+            else
+                cfg.width = math.floor(math.max(AR.BAR_SIZE_MIN, math.min(AR.BAR_SIZE_MAX, w)) + 0.5)
+                cfg.height = math.floor(math.max(AR.BAR_SIZE_MIN, math.min(AR.BAR_SIZE_MAX, h)) + 0.5)
+            end
+            bar:ApplyAll()
+        end,
+        done = function()
+            if AR.db and AR.db.bars[bar.config.id] then AR.ApplyConfig(bar.config.id) end
+            if AR.OnBarMoved then pcall(AR.OnBarMoved, bar, "resize") end
+        end,
+    }
+    -- A pip group has corner handles only: it always keeps its shape.
+    self.moveSize.corners = AR.IsPipGroup(self.config) or nil
+    return self.moveSize
+end
+
+-- Shows the bar when it is on. In Move mode a bar that is off, or not
+-- loaded on this spec, is a faint ghost with no box that nothing snaps
+-- to (UI.OffShade; December 20, 2026).
 function Bar:ApplyOffShown()
     if self.isPreview then self.frame:Show(); return end
     -- A bar turned off, or not loaded on this spec or hero talent.
@@ -810,9 +963,11 @@ end
 -- offset comes from the stored share of the target's current size.
 -- self.anchorLost is true when a named target cannot be found.
 function Bar:ApplyPosition()
+    -- Move Mode is moving or sizing it: it is placed when that ends.
+    if self.frame.nyxHeld then return end
     local cfg = self.config
-    self.frame:ClearAllPoints()
     if self.isPreview then
+        self.frame:ClearAllPoints()
         -- previewShift (set by the tab) keeps the bar and its badge
         -- centered together.
         local sx, sy = 0, 0
@@ -824,8 +979,8 @@ function Bar:ApplyPosition()
     AV.ApplyLayer(self.frame, cfg.strata)
     local target, lost = AV.ResolveAnchorTarget(cfg)
     self.anchorLost = lost
-    cfg.x, cfg.y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight())
-    self.frame:SetPoint(cfg.point or "CENTER", target, cfg.relativePoint or "CENTER", cfg.x, cfg.y)
+    cfg.x, cfg.y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight(), cfg)
+    AV.PlaceOnTarget(self.frame, cfg, target, ('The bar "%s"'):format(cfg.name or ""), 0, -200)
 end
 
 -- Shows the configured 3D model, or hides the scene when there is none.
@@ -906,8 +1061,10 @@ end
 function Bar:ApplyLevels()
     local base = self.frame:GetFrameLevel() or 0
     for _, sb in ipairs(self.revealBars) do sb:SetFrameLevel(base + 1) end
-    self.secretBar:SetFrameLevel(base + 1)
-    self.secretBar2:SetFrameLevel(base + 1)
+    for _, sb in ipairs(self.trailBars or {}) do sb:SetFrameLevel(base + 1) end
+    self.secretBar:SetFrameLevel(base + 2)
+    if self.secretBar2 then self.secretBar2:SetFrameLevel(base + 2) end
+    self.secretBlendClip:SetFrameLevel(base + 2)
     self.artClip:SetFrameLevel(base + 6)
     self.artFrame:SetFrameLevel(base + 6)
     self.modelClip:SetFrameLevel(base + 3)
@@ -918,15 +1075,25 @@ function Bar:ApplyLevels()
     self.textFrame:SetFrameLevel(base + 9)
 end
 
+-- Returns true when a liquid is the bar's own edge: a round glass, or one
+-- framed in branches. The border and the thin edge are left out then.
+function Bar:LiquidEdgeless()
+    if not AR.LiquidOf then return false end
+    local def, l = AR.LiquidOf(self.config)
+    return def ~= nil and (l.shape ~= "BAR" or (l.frame ~= false and not def.metal))
+end
+
 -- Draws the border around the bar, or hides it (no border). In Move mode
 -- the border is green, like the thin edge of a bar without one, so every
 -- bar is marked.
 function Bar:ApplyFrameArt()
     local cfg = self.config
     if self:ShowsMoveBorder() then
-        self.barFrame:Apply(AV.ShownBorder(cfg), self.frame, cfg.edgeSize, AV.UI.MOVER_TEAL[1], AV.UI.MOVER_TEAL[2], AV.UI.MOVER_TEAL[3], 1)
+        self.barFrame:Apply(AV.ShownBorder(cfg), self.frame, cfg.edgeSize, (self.moverColor or AV.UI.MOVER_TEAL)[1], (self.moverColor or AV.UI.MOVER_TEAL)[2], (self.moverColor or AV.UI.MOVER_TEAL)[3], 1)
+    elseif self:LiquidEdgeless() then
+        self.barFrame:Apply(nil, self.frame)
     else
-        self.barFrame:Apply(AV.ShownBorder(cfg), self.frame, cfg.edgeSize, AV.BorderColor(cfg, AR.BadgeColor(cfg)))
+        self.barFrame:Apply(AV.ShownBorder(cfg), self.frame, cfg.edgeSize, AV.BorderColor(cfg, AR.FrameRGB(cfg)))
     end
 end
 
@@ -935,7 +1102,10 @@ end
 function Bar:ApplyArtLayer()
     -- On a vertical bar a wide picture is turned to run along the bar.
     local vertical = AV.IsVerticalBar(self.config)
-    AV.ApplyArtLayer(self.artTex, AV.ArtForBar(self.config.artLayer, vertical))
+    -- During a big cooldown its fill texture, when it has one.
+    local bo = AR.boostActive and AR.boostActive[self.config] and self.config.boost
+    local art = (bo and bo.fillArt) or self.config.artLayer
+    AV.ApplyArtLayer(self.artTex, AV.ArtForBar(art, vertical))
     AV.ApplyArtLayer(self.backdropArtTex, AV.ArtForBar(self.config.artBackdrop, vertical))
     self:SyncCoverArt()
     self:ApplyLevels()
@@ -1147,6 +1317,22 @@ end
 -- Returns true when a bar showing resource cfg.resource can use Reveal
 -- for its 3D model. Not for Stagger: seen in game (November 18,
 -- 2026), a Static model works on a Stagger bar and Reveal does not.
+--------------------------------------------------------------------------
+-- Animated fill shape (Shared/Art.lua, AV.ANIM_RATIO): a bar with a Nyx
+-- animated fill as its fill texture or background keeps a 16:1 shape
+-- unless the player chose to size it freely (cfg.animShapeFree).
+--------------------------------------------------------------------------
+AR.ANIM_RATIO = AV.ANIM_RATIO
+AR.ANIM_SIZES = AV.ANIM_SIZES
+
+-- Returns true when the bar's fill texture or background is a Nyx
+-- animated fill.
+function AR.UsesAnimatedFill(cfg)
+    return AV.UsesAnimatedArt(cfg, { "artLayer", "artBackdrop" })
+end
+AR.HasAnimShape, AR.FitAnimShape, AR.SetAnimSize = AV.HasAnimShape, AV.FitAnimShape, AV.SetAnimSize
+AR.AnimSizeOf, AR.AnimLockRatio = AV.AnimSizeOf, AV.AnimLockRatio
+
 function AR.CanRevealModel(cfg)
     return type(cfg) ~= "table" or cfg.resource ~= "STAGGER"
 end
@@ -1156,6 +1342,9 @@ function Bar:LayoutModelFill()
     local modelReveal = cfg.fillMode == "REVEAL" and AV.IsModelKindShown(cfg.kind) and (tonumber(cfg.id) or 0) > 0
         and AR.CanRevealModel(self.config) and not AR.IsPipArtBar(self.config)
     local artReveal = self.config.artLayerFill == "REVEAL" and self.config.artLayer ~= nil
+    -- A liquid replaces both, and its level is the Reveal edge.
+    local liquid = self.liquidOn ~= nil
+    if liquid then modelReveal, artReveal = false, false end
     self.revealing, self.modelRevealing, self.artRevealing = false, false, false
     self.modelClip:ClearAllPoints()
     self.modelClip:SetAllPoints(self.inner)
@@ -1165,7 +1354,7 @@ function Bar:LayoutModelFill()
         self.artClip:ClearAllPoints()
         self.artClip:SetAllPoints(self.frame)
     end
-    if modelReveal or artReveal then
+    if modelReveal or artReveal or liquid then
         local clipStyle = modelReveal and AR.RevealStyle() == "CLIP"
         local clips = {}
         if artReveal then clips[#clips + 1] = self.artClip end
@@ -1174,6 +1363,9 @@ function Bar:LayoutModelFill()
         if ok and laid and modelReveal and not clipStyle then
             ok = pcall(self.LayoutModelCovers, self)
             laid = ok
+        end
+        if ok and laid and liquid then
+            AR.Try("draw the liquid", self.LayoutLiquidLevel, self)
         end
         if ok and laid then
             self.revealing, self.modelRevealing, self.artRevealing = true, modelReveal, artReveal
@@ -1204,13 +1396,38 @@ function Bar:FeedReveal(cur, max)
     if not self.revealing then return end
     local relaid = self.revealRelaid
     self.revealRelaid = false
+    local glides = self:Motion() == "GLIDE" and not AR.IsSegmented(self.config)
+    if glides and not AR.IsSecret(cur) and not AR.IsSecret(max) and self.fillAt then
+        -- A gliding fill the addon can read: the edge goes with the fill,
+        -- which feeds it on every step (Bar:DrawMoved).
+        if relaid then
+            for _, sb in ipairs(self.revealBars) do
+                pcall(sb.SetMinMaxValues, sb, 0, 1)
+                pcall(sb.SetValue, sb, 0)
+            end
+        end
+        self:FeedRevealShare(self.fillAt)
+        return
+    end
     for _, sb in ipairs(self.revealBars) do
         if relaid then
             pcall(sb.SetMinMaxValues, sb, 0, 1)
             pcall(sb.SetValue, sb, 0)
         end
-        pcall(sb.SetMinMaxValues, sb, 0, max or 0)
-        pcall(sb.SetValue, sb, cur or 0)
+        if glides and not relaid and AR.IsSecret(cur) then
+            self:GiveStatusBar(sb, cur, max, true)
+        else
+            pcall(sb.SetMinMaxValues, sb, 0, max or 0)
+            pcall(sb.SetValue, sb, cur or 0)
+        end
+    end
+end
+
+-- Puts the Reveal edge at a share of the bar (0 to 1).
+function Bar:FeedRevealShare(share)
+    for _, sb in ipairs(self.revealBars) do
+        pcall(sb.SetMinMaxValues, sb, 0, 1)
+        pcall(sb.SetValue, sb, share)
     end
 end
 
@@ -1239,12 +1456,15 @@ function Bar:ApplyAll()
     AR.Try("draw the backing", function()
         if not AV.ApplyBarBacking then return end
         if AR.IsPipGroup(cfg) then
-            if self.barBacking then NS:Module("pips").HideNyxBacking(self.barBacking) end
+            if self.barBacking then AV.ApplyBarBacking(self, { show = false }) end
         else
+            -- Front layers go over the bar but under its text.
+            self.frontAnchor = self.textFrame
             AV.ApplyBarBacking(self)
         end
     end)
     self.pipMax = nil -- the next value update lays the pips out again
+    AR.Try("fill the bar with liquid", self.ApplyLiquid, self)
     AR.Try("set up the 3D model layer's fill", self.LayoutModelFill, self)
     AR.Try("set the lock", self.RefreshLock, self)
     AR.Try("draw the icon and ring", self.ApplyBadge, self)
@@ -1253,7 +1473,13 @@ function Bar:ApplyAll()
         if AR.SkinFrameForElvUI then AR.SkinFrameForElvUI(self.frame, NS:MatchElvUI(), AV.ShownBorder(cfg) ~= nil, AR.ThinEdgeAlpha(cfg) == 0) end
         -- The ElvUI look replaces the border; in Move mode a bar keeps
         -- its green border so it is easy to find.
-        if self:ShowsMoveBorder() then self.frame:SetBackdropBorderColor(AV.UI.MOVER_TEAL[1], AV.UI.MOVER_TEAL[2], AV.UI.MOVER_TEAL[3], 1) end
+        if self:ShowsMoveBorder() then
+            local c = self.moverColor or AV.UI.MOVER_TEAL
+            self.frame:SetBackdropBorderColor(c[1], c[2], c[3], AR.IsPipGroup(cfg) and 0 or 1)
+        elseif self:LiquidEdgeless() then
+            pcall(self.frame.SetBackdropColor, self.frame, 0, 0, 0, 0)
+            self.frame:SetBackdropBorderColor(0, 0, 0, 0)
+        end
     end)
     AR.Try("fit the model inside the border", self.ApplyInset, self)
     self:ReanchorSoon()
@@ -1337,7 +1563,25 @@ function AR.BadgePoint(orientation, position)
     return "CENTER"
 end
 
--- Returns the badge's color. A badge that matches the bar takes the
+-- Returns the color (r, g, b) "Match the bar" uses: the fill picture's
+-- when it is known (pips with art of their own show none), else the fill
+-- color.
+function AR.BarRGB(cfg)
+    -- A Stagger bar turns green, yellow and red, so its fill colors are
+    -- not used: the ring's color, unless a painted fill covers it.
+    if cfg.resource == "STAGGER" and not AV.ArtRGB(cfg.artLayer) then return AR.BadgeColor(cfg) end
+    return AV.BarMatchRGB(not AR.IsPipArtBar(cfg) and cfg.artLayer or nil, cfg.fillColor)
+end
+
+-- Returns the color the frame's Match uses: the bar's or the ring's.
+function AR.FrameRGB(cfg)
+    if cfg.edgeMatchBar then return AR.BarRGB(cfg) end
+    local r, g, b = AR.BadgeColor(cfg)
+    return AV.EdgeMatchRGB(type(cfg.badge) == "table" and cfg.badge.shape ~= "SQUARE" and cfg.badge.ringArt or nil, r, g, b)
+end
+
+-- Returns the badge's color. A badge that matches the bar takes a painted
+-- fill's main color, or the
 -- ring color of the color scheme the bar's two fill colors belong to
 -- (the color the cast bar's ring takes from that scheme), or the bar's
 -- fill color when they belong to none. Otherwise it is the badge's own.
@@ -1347,7 +1591,8 @@ end
 function AR.BadgeGlowColor(cfg)
     local b = cfg.badge or {}
     if b.glowMatch ~= false and cfg.resource == "STAGGER" then return AR.BadgeColor(cfg) end
-    local c = (b.glowMatch ~= false) and cfg.fillColor or b.glowColor
+    if b.glowMatch ~= false then return AR.BarRGB(cfg) end
+    local c = b.glowColor
     c = type(c) == "table" and c or { 1, 1, 1, 1 }
     return c[1] or 1, c[2] or 1, c[3] or 1
 end
@@ -1355,6 +1600,10 @@ end
 function AR.BadgeColor(cfg)
     local b = cfg.badge or {}
     if b.matchBar ~= false then
+        if not AR.IsPipArtBar(cfg) then
+            local r, g, bl = AV.ArtRGB(cfg.artLayer)
+            if r then return r, g, bl end
+        end
         local scheme = NS.MatchPreset and NS.PresetNamed and NS.PresetNamed(NS.MatchPreset(cfg.fillColor, cfg.fillColor2))
         if scheme then return scheme.ring.r, scheme.ring.g, scheme.ring.b end
     end
@@ -1483,16 +1732,19 @@ function Bar:ApplyBadge()
     self.badgeIconSquare:SetShown(picture and not round and not textOnly)
 
     pcall(self.badgeRing.SetTexture, self.badgeRing, AR.BADGE_RINGS.ROUND.texture)
+    pcall(self.badgeRingSquare.SetTexture, self.badgeRingSquare, AR.BADGE_RINGS.SQUARE.texture)
     for shape, ring in pairs({ ROUND = self.badgeRing, SQUARE = self.badgeRingSquare }) do
         local fit = AR.BADGE_RINGS[shape]
         ring:ClearAllPoints()
         ring:SetSize(size * fit.size, size * fit.size)
         ring:SetPoint("CENTER", f, "CENTER", size * fit.size * fit.x, size * fit.size * fit.y)
     end
-    -- A relic ring replaces the round ring's picture.
-    AV.ApplyRelicRing(self.badgeRing, b.ringArt, f, size)
     TintBadgeRing(self.badgeRing, r, g, bl)
     TintBadgeRing(self.badgeRingSquare, r, g, bl)
+    -- Any other ring art replaces the ring's picture; white leaves it in
+    -- its own colors.
+    local ringUsed = round and self.badgeRing or self.badgeRingSquare
+    if AV.ApplyRingArt(ringUsed, b.ringArt, f, size, size, round) then AV.TintRing(ringUsed, { r, g, bl }) end
     if textOnly then
         self.badgeGlow:Hide()
     else
@@ -1510,7 +1762,8 @@ function Bar:ApplyBadge()
         local point = AR.BadgePoint(cfg.orientation, b.position)
         local pad = (b.position == "START") and AR.BADGE_TEXT_PAD or -AR.BADGE_TEXT_PAD
         if cfg.orientation == "VERTICAL" then
-            text:SetPoint(point, self.frame, point, 0, pad)
+            -- shiftX: a designed HUD can move it aside.
+            text:SetPoint(point, self.frame, point, tonumber(b.shiftX) or 0, pad)
         else
             text:SetPoint(point, self.frame, point, pad, 0)
         end
@@ -1775,6 +2028,12 @@ function AR.BarFillColors(cfg, pct, def)
     local opacity = math.max(AR.FILL_OPACITY_MIN, math.min(1, tonumber(cfg.fillOpacity) or 1))
     local c1 = cfg.fillColor or { 0.2, 0.4, 1.0, 1 }
     local c2 = (cfg.fillBlend and cfg.fillColor2) or c1
+    -- During a big cooldown (Modules/Resources/Boost.lua) its colors.
+    local bo = AR.boostActive and AR.boostActive[cfg] and cfg.boost
+    if bo then
+        c1 = bo.fillColor or c1
+        c2 = (bo.blend and bo.fillColor2) or c1
+    end
     if def and def.colorThresholds then
         local best
         for _, t in ipairs(def.colorThresholds) do
@@ -1914,10 +2173,128 @@ end
 -- Sizes and colors the smooth fill.
 function Bar:UpdateSmoothFill(pct, c1, c2)
     local cfg = self.config
+    if self.liquidOn then
+        self.fillTexture:Hide()
+        self.fillTexture2:Hide()
+        self:PaintLiquid(c1, c2)
+        return
+    end
     local center = cfg.growth == "CENTER"
     AR.ApplyFillGeometry(self.fillTexture, self.frame, cfg.orientation, cfg.growth, pct, center and self.fillTexture2 or nil)
     self.fillTexture2:SetShown(center)
     AR.PaintSmoothFill(self.fillTexture, center and self.fillTexture2 or nil, cfg.orientation, cfg.growth, pct, c1, c2, AR.CrossGradient(cfg))
+end
+
+--------------------------------------------------------------------------
+-- Movement
+-- How a fill gets to a new amount (cfg.motion). A value the addon can
+-- read is moved here, a little on every frame. A secret one is handed to
+-- the game's status bars, which have a glide of their own; its speed is
+-- the game's, and AR.GLIDE_RATE is set to look about the same. The value
+-- text always shows the real amount at once.
+--------------------------------------------------------------------------
+
+-- How fast the fill and the spent part close in on the new amount: the
+-- distance left shrinks by this many e-folds a second.
+AR.GLIDE_RATE = 9
+AR.DRAIN_RATE = 4
+-- Closer than this share of the bar, the movement is over.
+AR.GLIDE_DONE = 0.002
+
+-- Returns how this bar moves now. Previews and test values jump.
+function Bar:Motion()
+    if self.isPreview or self.testMode then return "JUMP" end
+    local m = self.config.motion
+    -- Liquid has no spent part to drain; it sinks.
+    if self.liquidOn and m == "DRAIN" then return "GLIDE" end
+    return (m == "JUMP" or m == "DRAIN") and m or "GLIDE"
+end
+
+-- Returns the spent part's color: the fill's, much lighter.
+function AR.TrailColor(c)
+    local function Up(v) return (v or 1) + (1 - (v or 1)) * 0.6 end
+    return Up(c and c[1]), Up(c and c[2]), Up(c and c[3]), 0.7 * ((c and c[4]) or 1)
+end
+
+-- Sends the fill to a share of the bar (0 to 1), as cfg.motion says.
+function Bar:MoveFill(pct, c1, c2)
+    self.moveTo, self.moveC1, self.moveC2 = pct, c1, c2
+    local motion = self:Motion()
+    if not self.fillAt or motion == "JUMP" or not self.frame:IsVisible() then
+        self.fillAt, self.trailAt = pct, pct
+    elseif motion == "DRAIN" then
+        self.fillAt, self.trailAt = pct, math.max(self.trailAt or pct, pct)
+    else
+        self.trailAt = 0
+    end
+    self:DrawMoved()
+    local moving = self.fillAt ~= pct or self.trailAt > pct
+    if moving and not self.moveDriver then
+        self.moveDriver = CreateFrame("Frame", nil, self.frame)
+        self.moveDriver:SetScript("OnUpdate", function(_, dt) self:StepMove(dt) end)
+    end
+    if self.moveDriver then self.moveDriver:SetShown(moving) end
+end
+
+-- One step of the movement.
+function Bar:StepMove(dt)
+    local to = self.moveTo
+    if not to or not self.fillAt then
+        self.moveDriver:Hide()
+        return
+    end
+    local function Step(at, rate)
+        at = at + (to - at) * (1 - math.exp(-(dt or 0) * rate))
+        return math.abs(at - to) <= AR.GLIDE_DONE and to or at
+    end
+    self.fillAt = Step(self.fillAt, AR.GLIDE_RATE)
+    if (self.trailAt or 0) > to then self.trailAt = Step(self.trailAt, AR.DRAIN_RATE) end
+    if self.fillAt == to and (self.trailAt or 0) <= to then self.moveDriver:Hide() end
+    self:DrawMoved()
+end
+
+-- Draws the fill, the spent part, the spark and the Reveal edge where the
+-- movement has got to.
+function Bar:DrawMoved()
+    local cfg = self.config
+    self:UpdateSmoothFill(self.fillAt, self.moveC1, self.moveC2)
+    self:PositionSpark(self.fillAt)
+    local center = cfg.growth == "CENTER"
+    local trail = (self.trailAt or 0) > self.fillAt
+    if trail then
+        AR.ApplyFillGeometry(self.trailTexture, self.frame, cfg.orientation, cfg.growth, self.trailAt, center and self.trailTexture2 or nil)
+        local r, g, b, a = AR.TrailColor(self.moveC1)
+        self.trailTexture:SetColorTexture(r, g, b, a)
+        self.trailTexture2:SetColorTexture(r, g, b, a)
+    end
+    self.trailTexture:SetShown(trail)
+    self.trailTexture2:SetShown(trail and center)
+    if self.revealing and self:Motion() == "GLIDE" then self:FeedRevealShare(self.fillAt) end
+end
+
+-- Forgets where the fill was, so the next amount shows at once.
+function Bar:StopMove()
+    self.fillAt, self.trailAt, self.moveTo = nil, nil, nil
+    if self.moveDriver then self.moveDriver:Hide() end
+    self.trailTexture:Hide()
+    self.trailTexture2:Hide()
+end
+
+-- Hands a status bar a secret amount. With glide the game slides its fill
+-- there. The first secret amount after a readable one starts from where
+-- the fill was, not from what the status bar held in the last fight.
+function Bar:GiveStatusBar(sb, cur, max, glide)
+    local how = glide and Enum and Enum.StatusBarInterpolation and Enum.StatusBarInterpolation.ExponentialEaseOut
+    if how and self.showingSecret then
+        pcall(sb.SetMinMaxValues, sb, 0, max, how)
+        if pcall(sb.SetValue, sb, cur, how) then return end
+    elseif how and self.fillAt and not AR.IsSecret(max) then
+        pcall(sb.SetMinMaxValues, sb, 0, max)
+        pcall(sb.SetValue, sb, self.fillAt * max)
+        if pcall(sb.SetValue, sb, cur, how) then return end
+    end
+    pcall(sb.SetMinMaxValues, sb, 0, max)
+    pcall(sb.SetValue, sb, cur)
 end
 
 --------------------------------------------------------------------------
@@ -2162,6 +2539,7 @@ function Bar:LayoutPipFrames(total)
         end
     end
     self.pipOrder = self:ComputePipOrder(total)
+    self:LayoutBoostGlows(total)
     -- The pip art is drawn once here; value updates only change its opacity.
     local pipArt = self.config.pipArt
     local length = (self.config.orientation == "VERTICAL") and h or w
@@ -2204,7 +2582,7 @@ function Bar:LayoutPipGroup(total)
     local cx, cy = self.frame:GetCenter()
     self.frame:SetSize(gw, gh)
     self.config.width, self.config.height = gw, gh
-    if cx and self.config.point ~= "CENTER" and not self.isPreview and not self.config.anchorFrameName then
+    if cx and not self.frame.nyxHeld and self.config.point ~= "CENTER" and not self.isPreview and not self.config.anchorFrameName then
         local nx, ny = self.frame:GetCenter()
         if nx and (math.abs(nx - cx) > 0.01 or math.abs(ny - cy) > 0.01) then
             self.frame:ClearAllPoints()
@@ -2223,34 +2601,9 @@ function Bar:LayoutPipGroup(total)
     self:ApplyPipBacking(total)
 end
 
--- Shows or hides a pip group's backing: a Nyx backing (Modules/Pips/
--- Backings.lua) or one picture behind all the pips, reaching past the
--- group by its padding.
+-- Draws a pip group's backing layers (Modules/Pips/Backings.lua).
 function Bar:ApplyPipBacking(total)
-    local AP = NS:Module("pips")
-    local p = AP.Settings(self.config)
-    local b = p.backing
-    local nyx = b.show and b.source == "NYX" and AP.ApplyNyxBacking ~= nil
-    if nyx then
-        if self.backingTex then self.backingTex:Hide() end
-        AP.ApplyNyxBacking(self, total or self.pipMax or #(self.pips or {}))
-        return
-    end
-    if AP.HideNyxBacking then AP.HideNyxBacking(self) end
-    local on = b.show and type(b.art) == "table"
-    if not on then
-        if self.backingTex then self.backingTex:Hide() end
-        return
-    end
-    if not self.backingTex then
-        self.backingTex = self.frame:CreateTexture(nil, "BACKGROUND", nil, -8)
-    end
-    local t = self.backingTex
-    t:ClearAllPoints()
-    local ox, oy = b.x or 0, b.y or 0
-    t:SetPoint("TOPLEFT", self.frame, "TOPLEFT", ox - b.pad, oy + b.pad)
-    t:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT", ox + b.pad, oy - b.pad)
-    AV.ApplyArtLayer(t, b.art)
+    NS:Module("pips").DrawBackingLayers(self, total or self.pipMax or #(self.pips or {}))
 end
 
 -- Shows a recharging pip of a pip group: the next empty pip pulses dimly
@@ -2301,6 +2654,20 @@ local function PipAnimates(bar)
     return not (cfg.pipStudio == true and type(cfg.pip) == "table" and cfg.pip.animate == false)
 end
 
+-- Returns a bar's Pip timing (TOGETHER, RIPPLE or LOOSE). Only Pip Studio
+-- groups have the setting.
+local function PipTiming(bar)
+    local cfg = bar.config
+    if cfg.pipStudio ~= true then return "TOGETHER" end
+    return AR.PipTiming(cfg.pip)
+end
+
+-- Returns the looping frame pip shows now: its own with Ripple or Loose,
+-- else the bar's.
+local function LoopFrameOf(bar, pip)
+    return (pip and pip.loopFrame) or bar.pipLoopFrame or 0
+end
+
 --------------------------------------------------------------------------
 -- Animated pip sets
 -- A set's sheets are flipbooks (AR.PIP_SHEET). One driver per bar steps
@@ -2311,7 +2678,8 @@ end
 
 -- Shows one frame of a sheet on a texture.
 local function ShowSheetFrame(tex, f)
-    tex:SetTexCoord(AR.PipFrameCoords(f))
+    local l, r, t, b = AR.PipFrameCoords(f)
+    tex:SetTexCoord(l, r, t, b)
 end
 
 -- Sets up the set art on the first `total` pips: square, centered on the
@@ -2425,7 +2793,7 @@ function Bar:StartOvercharge(pip, mode, fillSheet)
             pcall(pip.setTex.SetDesaturated, pip.setTex, true)
             pip.setTex:SetVertexColor(c[1], c[2], c[3])
         end
-        self:ShowFlipFrame(pip, PipAnimates(self) and AR.FlipIdleCell(self.pipLoopFrame or 0) or AR.FLIP_LIT_CELL)
+        self:ShowFlipFrame(pip, PipAnimates(self) and AR.FlipIdleCell(LoopFrameOf(self, pip)) or AR.FLIP_LIT_CELL)
         pip.ocTex:SetAlpha(0)
         pip.ocTex:Show()
         pip.ocOut = false
@@ -2527,7 +2895,7 @@ function Bar:ApplyPipSet(pip, i, lit, wasLit)
             pip.ocMode = mode
             AR.ApplyPipColor(pip.setTex, self.config.pipArt, lit)
             pcall(pip.setTex.SetDesaturated, pip.setTex, false)
-            self:ShowFlipFrame(pip, lit and (PipAnimates(self) and AR.FlipIdleCell(self.pipLoopFrame or 0) or AR.FLIP_LIT_CELL) or AR.FLIP_UNLIT_CELL)
+            self:ShowFlipFrame(pip, lit and (PipAnimates(self) and AR.FlipIdleCell(LoopFrameOf(self, pip)) or AR.FLIP_LIT_CELL) or AR.FLIP_UNLIT_CELL)
             if modeChanged then self:StartOvercharge(pip, mode, fillSheet) end
         end
         if lit and wasLit == false then
@@ -2549,7 +2917,7 @@ function Bar:ApplyPipSet(pip, i, lit, wasLit)
     if pip.setSheet ~= name then
         pip.setSheet = name
         pcall(pip.setTex.SetTexture, pip.setTex, AR.PipSheetPath(name))
-        ShowSheetFrame(pip.setTex, self.pipLoopFrame or 0)
+        ShowSheetFrame(pip.setTex, LoopFrameOf(self, pip))
     end
     if pip.setLit ~= lit then
         pip.setLit = lit
@@ -2675,7 +3043,7 @@ function Bar:StopPipActivation(pip)
     pip.setTex:SetAlpha(1)
     -- A fill that ran over the empty cell hands back to the full pip.
     if overEmpty and pip.setLit then
-        self:ShowFlipFrame(pip, PipAnimates(self) and AR.FlipIdleCell(self.pipLoopFrame or 0) or AR.FLIP_LIT_CELL)
+        self:ShowFlipFrame(pip, PipAnimates(self) and AR.FlipIdleCell(LoopFrameOf(self, pip)) or AR.FLIP_LIT_CELL)
     end
 end
 
@@ -2684,13 +3052,22 @@ end
 function Bar:StepPipSet()
     if not self.pipSet then return end
     local now = GetTime()
-    local f = AR.PipLoopFrame(now)
-    local moved = f ~= self.pipLoopFrame
-    self.pipLoopFrame = f
+    local barFrame = AR.PipLoopFrame(now)
+    local barMoved = barFrame ~= self.pipLoopFrame
+    self.pipLoopFrame = barFrame
+    local timing = PipTiming(self)
     local fps = AR.PIP_ACTIVATE_FPS
     for i = 1, self.pipMax or 0 do
         local pip = self.pips[i]
         if pip and pip:IsShown() then
+            -- Each pip's own frame (Pip timing Ripple or Loose).
+            local f, moved = barFrame, barMoved
+            local t = now - AR.PipTimeOffset(timing, i)
+            if timing ~= "TOGETHER" then
+                f = AR.PipLoopFrame(t)
+                moved = f ~= pip.loopFrame
+            end
+            pip.loopFrame = f
             local own = pip.pipSetEntry or self.pipSet
             if not PipAnimates(self) then
                 -- Animations off: each pip keeps the picture it has.
@@ -2700,6 +3077,9 @@ function Bar:StepPipSet()
                 local layer = pip.secretLayer
                 if moved and self.showingSecretPips and layer and layer.flipSheet then
                     layer.lit:SetTexCoord(AR.PipFrameCoords(AR.FlipIdleCell(f)))
+                end
+                if moved and self.showingSecretPips and pip.secretOver and pip.secretOver.flipSheet then
+                    self:ShowSecretOverFrame(pip.secretOver, f)
                 end
             elseif moved and not own.still then
                 ShowSheetFrame(pip.setTex, f)
@@ -2852,6 +3232,222 @@ local function Unlit(c)
 end
 AR.UnlitColor = Unlit
 
+-- Big cooldown glow (Modules/Resources/Boost.lua): while the bar's big
+-- cooldown runs, a soft glow sits behind each pip, or round the outside of
+-- a smooth bar, so the cooldown shows even on painted pips and fill
+-- textures. Requested December 14, 2026. White unless the player
+-- tints it (cfg.boost.glowColor); it can pulse (cfg.boost.glowPulse); a
+-- smooth bar's glow has a shape (cfg.boost.glowShape). The glows are the
+-- bar frame's own textures, so they draw under every pip.
+AR.BOOST_GLOW_TEX = "Interface\\AddOns\\NyxStudio\\Media\\Pips\\NyxPip_GlowSoft"
+AR.BOOST_GLOW_SIZE = 2.0      -- times the pip's longer side
+AR.BOOST_GLOW_CROP = 0.12     -- cut from each edge of a pip's glow picture, so more of it is bright
+AR.BOOST_GLOW_LIT = 1         -- opacity behind a lit pip
+AR.BOOST_GLOW_UNLIT = 0.5     -- opacity behind an empty pip
+AR.BOOST_GLOW_SECRET = 0.8    -- opacity behind every pip while the count is secret
+-- Pulsing: the glow's opacity swings between PULSE_LOW and full once
+-- every PULSE_SECONDS.
+AR.BOOST_GLOW_PULSE_LOW = 0.3
+AR.BOOST_GLOW_PULSE_SECONDS = 1.6
+
+-- The shapes of a smooth bar's glow, in menu order. ends: the glow's
+-- opacity at the bar's ends (the middle is full); reach: how far past the
+-- bar's edge it goes, times the bar's thickness.
+AR.BOOST_GLOW_SHAPES = {
+    { key = "SOFT",  text = "Soft edge",                 ends = 1,    reach = 0.9 },
+    { key = "TAPER", text = "Fades toward the ends",     ends = 0.35, reach = 1.0 },
+    { key = "OVAL",  text = "Oval, mostly in the middle", ends = 0.15, reach = 1.1 },
+}
+AR.BOOST_GLOW_SHAPE_DEFAULT = "TAPER"
+
+-- Returns the shape entry for key (the default when unknown).
+function AR.BoostGlowShape(key)
+    for _, e in ipairs(AR.BOOST_GLOW_SHAPES) do if e.key == key then return e end end
+    return AR.BoostGlowShape(AR.BOOST_GLOW_SHAPE_DEFAULT)
+end
+
+-- Returns the glow settings of cfg's big cooldown: on (the cooldown runs
+-- and the glow is wanted), its color, and whether it pulses.
+function AR.BoostGlowOf(cfg)
+    local bo = type(cfg) == "table" and cfg.boost
+    local on = bo and AR.boostActive and AR.boostActive[cfg] == true and bo.glow ~= false or false
+    local c = (bo and bo.glowColor) or { 1, 1, 1, 1 }
+    -- Match the bar: the color the bar has while the cooldown runs.
+    if bo and bo.glowMatch then
+        c = { AV.BarMatchRGB(not AR.IsPipArtBar(cfg) and (bo.fillArt or cfg.artLayer) or nil, bo.fillColor) }
+    end
+    return on, c, bo and bo.glowPulse == true or false
+end
+
+-- Returns how strong a pulsing glow is now, from PULSE_LOW to 1.
+function AR.BoostGlowPulse(t)
+    local low = AR.BOOST_GLOW_PULSE_LOW
+    local wave = 0.5 + 0.5 * math.sin((tonumber(t) or 0) * 2 * math.pi / AR.BOOST_GLOW_PULSE_SECONDS)
+    return low + (1 - low) * wave
+end
+
+-- Draws a glow piece's blend: color c, opacity a1 to a2 along
+-- orientation, all times m. A texture with a blend ignores SetAlpha
+-- [tested on the 12.2 PTR, December 14, 2026], so its opacity lives here.
+local function DrawGlowFade(tex, m)
+    local f = tex.nyxFade
+    local c = f.c
+    tex.minColorObject = ColorObject(tex.minColorObject, { c[1], c[2], c[3], f.a1 * m })
+    tex.maxColorObject = ColorObject(tex.maxColorObject, { c[1], c[2], c[3], f.a2 * m })
+    local ok = pcall(tex.SetGradient, tex, f.o, tex.minColorObject, tex.maxColorObject)
+    if not ok then tex:SetVertexColor(c[1] or 1, c[2] or 1, c[3] or 1, (f.a1 + f.a2) / 2 * m) end
+end
+
+-- Colors a glow piece c, its opacity running from a1 to a2 along orientation.
+local function GlowFade(tex, orientation, c, a1, a2)
+    tex.nyxFade = { o = orientation, c = c, a1 = a1, a2 = a2 }
+    DrawGlowFade(tex, 1)
+end
+
+-- Sets a glow texture's opacity to m: through its blend when it has one.
+local function GlowAlpha(tex, m)
+    if tex.nyxFade then DrawGlowFade(tex, m) else tex:SetAlpha(m) end
+end
+
+-- Sets a glow texture's opacity: base, times the pulse when it pulses.
+function Bar:SetGlowAlpha(tex, base)
+    tex.nyxGlowBase = base
+    local pulse = self.glowPulsing and AR.BoostGlowPulse(GetTime and GetTime() or 0) or 1
+    GlowAlpha(tex, base * pulse)
+end
+
+-- Every glow texture the bar has.
+function Bar:EachGlow(fn)
+    for _, g in ipairs(self.boostGlows or {}) do fn(g) end
+    for _, g in ipairs(self.boostBarGlow or {}) do fn(g) end
+end
+
+-- Starts or stops the pulse: it runs while any glow shows and the
+-- player asked for it.
+function Bar:SyncGlowPulse()
+    local _, _, pulse = AR.BoostGlowOf(self.config)
+    local any = false
+    self:EachGlow(function(g) if g:IsShown() then any = true end end)
+    local want = pulse and any
+    if want and not self.glowPulseDriver then
+        local d = CreateFrame("Frame", nil, self.frame)
+        d:SetScript("OnUpdate", function()
+            local m = AR.BoostGlowPulse(GetTime and GetTime() or 0)
+            self:EachGlow(function(g)
+                if g:IsShown() and g.nyxGlowBase then GlowAlpha(g, g.nyxGlowBase * m) end
+            end)
+        end)
+        self.glowPulseDriver = d
+    end
+    if self.glowPulseDriver then self.glowPulseDriver:SetShown(want) end
+    if self.glowPulsing and not want then
+        self:EachGlow(function(g) if g.nyxGlowBase then GlowAlpha(g, g.nyxGlowBase) end end)
+    end
+    self.glowPulsing = want
+end
+
+-- Sizes and places the glow behind each of the first `total` pips, and
+-- hides the rest.
+function Bar:LayoutBoostGlows(total)
+    self.boostGlows = self.boostGlows or {}
+    for i = 1, total do
+        local pip = self.pips[i]
+        local g = self.boostGlows[i]
+        if not g then
+            g = self.frame:CreateTexture(nil, "ARTWORK", nil, 7)
+            g:SetTexture(AR.BOOST_GLOW_TEX)
+            local k = AR.BOOST_GLOW_CROP
+            g:SetTexCoord(k, 1 - k, k, 1 - k)
+            pcall(g.SetBlendMode, g, "ADD")
+            g:Hide()
+            self.boostGlows[i] = g
+        end
+        local w, h = pip:GetSize()
+        local size = math.max(tonumber(w) or 0, tonumber(h) or 0) * AR.BOOST_GLOW_SIZE
+        g:ClearAllPoints()
+        g:SetSize(math.max(1, size), math.max(1, size))
+        g:SetPoint("CENTER", pip, "CENTER", 0, 0)
+    end
+    for i = total + 1, #self.boostGlows do self.boostGlows[i]:Hide() end
+end
+
+-- Shows or hides pip i's glow: in color c, brighter when lit.
+function Bar:SetBoostGlow(i, on, c, lit)
+    local g = self.boostGlows and self.boostGlows[i]
+    if not g then return end
+    if not on then g:Hide(); return end
+    g:SetVertexColor(c[1] or 1, c[2] or 1, c[3] or 1)
+    self:SetGlowAlpha(g, (lit and AR.BOOST_GLOW_LIT or AR.BOOST_GLOW_UNLIT) * (c[4] or 1))
+    g:Show()
+end
+
+-- The glow round the outside of a smooth bar (one drawn as a single fill,
+-- not pips). Four pieces of the glow picture: half the picture at each end,
+-- and its middle column stretched along each half of the bar, so the glow
+-- runs evenly along the sides; the shape sets how much it fades toward the
+-- ends. The bar frame's lowest textures, so the bar covers the middle.
+AR.BOOST_BAR_GLOW_MIN = 6     -- the shortest reach past the bar's edge
+AR.BOOST_BAR_GLOW_MAX = 26    -- the longest reach
+
+-- Shows the glow round a smooth bar, or hides it.
+function Bar:SetBoostBarGlow(on)
+    local parts = self.boostBarGlow
+    if not on then
+        if parts then for _, t in ipairs(parts) do t:Hide() end end
+        return
+    end
+    local _, c = AR.BoostGlowOf(self.config)
+    local shape = AR.BoostGlowShape(self.config.boost and self.config.boost.glowShape)
+    if not parts then
+        parts = {}
+        for i = 1, 4 do
+            local t = self.frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+            t:SetTexture(AR.BOOST_GLOW_TEX)
+            pcall(t.SetBlendMode, t, "ADD")
+            parts[i] = t
+        end
+        self.boostBarGlow = parts
+    end
+    local f = self.frame
+    local w, h = f:GetWidth() or 0, f:GetHeight() or 0
+    local vertical = self.config.orientation == "VERTICAL"
+    local short = vertical and w or h
+    local pad = math.max(AR.BOOST_BAR_GLOW_MIN, math.min(AR.BOOST_BAR_GLOW_MAX, short * shape.reach))
+    local across = short + 2 * pad         -- the glow's thickness
+    local cap = across / 2                 -- each end piece's length
+    local e = shape.ends
+    -- a: the start's end piece, z: the far end's, m1 and m2 the two halves
+    -- of the middle (m1 next to a). The whole picture is used, so the glow
+    -- fades out completely at its edge.
+    local a, m1, m2, z = parts[1], parts[2], parts[3], parts[4]
+    for _, t in ipairs(parts) do t:ClearAllPoints() end
+    local o
+    if vertical then
+        o = "VERTICAL"
+        a:SetSize(across, cap); a:SetPoint("TOP", f, "BOTTOM", 0, cap - pad); a:SetTexCoord(0, 1, 0.5, 1)
+        z:SetSize(across, cap); z:SetPoint("BOTTOM", f, "TOP", 0, pad - cap); z:SetTexCoord(0, 1, 0, 0.5)
+        m1:SetPoint("BOTTOMLEFT", a, "TOPLEFT"); m1:SetPoint("TOPRIGHT", f, "RIGHT", pad, 0)
+        m2:SetPoint("BOTTOMLEFT", f, "LEFT", -pad, 0); m2:SetPoint("TOPRIGHT", z, "BOTTOMRIGHT")
+        m1:SetTexCoord(0, 1, 0.5, 0.5); m2:SetTexCoord(0, 1, 0.5, 0.5)
+    else
+        o = "HORIZONTAL"
+        a:SetSize(cap, across); a:SetPoint("RIGHT", f, "LEFT", cap - pad, 0); a:SetTexCoord(0, 0.5, 0, 1)
+        z:SetSize(cap, across); z:SetPoint("LEFT", f, "RIGHT", pad - cap, 0); z:SetTexCoord(0.5, 1, 0, 1)
+        m1:SetPoint("TOPLEFT", a, "TOPRIGHT"); m1:SetPoint("BOTTOMRIGHT", f, "BOTTOM", 0, -pad)
+        m2:SetPoint("TOPLEFT", f, "TOP", 0, pad); m2:SetPoint("BOTTOMRIGHT", z, "BOTTOMLEFT")
+        m1:SetTexCoord(0.5, 0.5, 0, 1); m2:SetTexCoord(0.5, 0.5, 0, 1)
+    end
+    GlowFade(a, o, c, e, e)
+    GlowFade(z, o, c, e, e)
+    GlowFade(m1, o, c, e, 1)
+    GlowFade(m2, o, c, 1, e)
+    -- With bars shorter than their glow is thick the middle has no room.
+    local roomy = (vertical and h or w) > 2 * (cap - pad)
+    m1:SetShown(roomy); m2:SetShown(roomy)
+    a:Show(); z:Show()
+    for _, t in ipairs(parts) do self:SetGlowAlpha(t, c[4] or 1) end
+end
+
 -- Lights the first `filled` pips in fill order and dims the rest. Each
 -- pip shows its own stretch of the bar's blend.
 -- Returns true when a bar shows its resource's points in two rounds on
@@ -2860,11 +3456,19 @@ AR.UnlitColor = Unlit
 -- (cfg.pip.overflow on a group, cfg.overflow on a bar).
 function AR.UsesOverflow(cfg)
     local def = cfg and AR.GetResourceDef(cfg.resource)
+    if def and def.overflowHalf then return AR.IsPipGroup(cfg) and type(cfg.pip) == "table" and cfg.pip.overflow == true end
     if not (def and def.overflowAt) then return false end
     if AR.IsPipGroup(cfg) then
         return not (type(cfg.pip) == "table" and cfg.pip.overflow == false)
     end
     return AR.IsSegmented(cfg) and cfg.overflow ~= false
+end
+
+-- Returns how many pips a bar with a second round shows: the resource's
+-- own number, or half its most points (Bone Shield).
+function AR.OverflowAt(cfg, max)
+    local def = AR.GetResourceDef(cfg.resource)
+    return def.overflowAt or math.max(1, math.ceil((tonumber(max) or 0) / 2))
 end
 
 function Bar:UpdatePipFill(filled, total, c1, c2)
@@ -2880,6 +3484,7 @@ function Bar:UpdatePipFill(filled, total, c1, c2)
     local length = (cfg.orientation == "VERTICAL") and self.frame:GetHeight() or self.frame:GetWidth()
     local cross = cfg.fillBlend and AR.CrossGradient(cfg)
     local showArt = cfg.artLayer ~= nil
+    local boosting, glowColor = AR.BoostGlowOf(cfg)
     self.pipFilled = filled
     self.pipLitColor = c1
     -- Which points are charged, where the resource has such a thing.
@@ -2908,6 +3513,8 @@ function Bar:UpdatePipFill(filled, total, c1, c2)
         local cMin, cMax
         if cross then cMin, cMax = c1, c2 else cMin, cMax = AR.StretchColors(c1, c2, cfg.growth, a, b) end
         if over then cMin, cMax = overColor, overColor end
+        -- The big cooldown glow, in this pip's stretch of the cooldown colors.
+        self:SetBoostGlow(i, boosting, glowColor, lit)
         if not lit then cMin, cMax = Unlit(cMin), Unlit(cMax) end
         AR.PaintStretch(pip.tex, cross and Across(cfg.orientation) or cfg.orientation, cMin, cMax)
         local wasLit = pip.lit
@@ -2916,6 +3523,7 @@ function Bar:UpdatePipFill(filled, total, c1, c2)
         self:ApplyPipSet(pip, i, lit, wasLit)
         pip.tex:SetShown(not self.pipSet)
     end
+    self:SyncGlowPulse()
     self:UpdatePartialPip()
 end
 
@@ -2953,6 +3561,7 @@ function Bar:UpdateValue(cur, max)
         self.secretBar:Hide()
         self.secretBlendClip:Hide()
         self.secretBar2:Hide()
+        for _, sb in ipairs(self.trailBars) do sb:Hide() end
         self.pipMax = nil
     end
     cur = tonumber(cur) or 0
@@ -2968,6 +3577,7 @@ function Bar:UpdateValue(cur, max)
     local c1, c2 = AR.BarFillColors(cfg, pct, def)
 
     if segmented then
+        self:StopMove()
         self.fillTexture:Hide()
         self.fillTexture2:Hide()
         -- The fill texture is drawn on the pips themselves.
@@ -2977,23 +3587,27 @@ function Bar:UpdateValue(cur, max)
         local shownCur, shownMax = cur, max
         self.overflowCount = nil
         if AR.UsesOverflow(cfg) then
-            shownMax = def.overflowAt
-            shownCur = math.min(cur, def.overflowAt)
-            self.overflowCount = math.max(0, cur - def.overflowAt)
+            shownMax = AR.OverflowAt(cfg, max)
+            shownCur = math.min(cur, shownMax)
+            self.overflowCount = math.max(0, cur - shownMax)
         end
         self:UpdatePipFill(shownCur, math.max(shownMax, 0), c1, c2)
         self.spark:Hide()
         self.spark2:Hide()
     else
         for _, pip in ipairs(self.pips) do pip:Hide() end
+        for _, g in ipairs(self.boostGlows or {}) do g:Hide() end
         self.pipMax = 0
         if self.partialDriver then self.partialDriver:Hide() end
         if self.pipDriver then self.pipDriver:Hide() end
         self.artFrame:Show()
         self.fillTexture:Show()
-        self:UpdateSmoothFill(pct, c1, c2)
-        self:PositionSpark(pct)
+        self:MoveFill(pct, c1, c2)
+        -- A bar with no maximum yet (at login) has nothing to glide from.
+        if max <= 0 then self:StopMove() end
     end
+    self:SetBoostBarGlow(self.pipMax == 0 and (AR.BoostGlowOf(cfg)))
+    self:SyncGlowPulse()
 
     if cfg.showText and not AR.IsPipArtBar(cfg) and not self:BadgeCoversValueText() then
         self.text:SetText(AR.FormatNumber(cur) .. " / " .. AR.FormatNumber(max))
@@ -3027,11 +3641,11 @@ end
 -- Shows a secret current and maximum value without doing math on them.
 function Bar:ShowSecretValue(cur, max)
     local cfg = self.config
-    self.showingSecret = true
     self.currentValue, self.maxValue = 0, 0
     self.fillTexture:Hide()
     self.fillTexture2:Hide()
     for _, pip in ipairs(self.pips) do pip:Hide() end
+    for _, g in ipairs(self.boostGlows or {}) do g:Hide() end
     if self.partialDriver then self.partialDriver:Hide() end
     if self.pipDriver then self.pipDriver:Hide() end
     self.artFrame:Show()
@@ -3039,6 +3653,9 @@ function Bar:ShowSecretValue(cur, max)
     local sb, sb2 = self.secretBar, self.secretBar2
     local center = self:LayoutSecretBars()
     local c1, c2 = AR.BarFillColors(cfg, 1, nil)
+    if self.liquidOn then self:PaintLiquid(c1, c2) end
+    self:SetBoostBarGlow((AR.BoostGlowOf(cfg)))
+    self:SyncGlowPulse()
     local along = cfg.fillBlend and not AR.CrossGradient(cfg) and self:LayoutSecretBlend(center, c1, c2)
     if not along then self.secretBlendClip:Hide() end
     for _, bar in ipairs(center and { sb, sb2 } or { sb }) do
@@ -3060,11 +3677,26 @@ function Bar:ShowSecretValue(cur, max)
             if tex then pcall(tex.SetColorTexture, tex, 1, 1, 1, 1) end
             pcall(bar.SetStatusBarColor, bar, c1[1] or 1, c1[2] or 1, c1[3] or 1, c1[4] or 1)
         end
-        pcall(bar.SetMinMaxValues, bar, 0, max)
-        pcall(bar.SetValue, bar, cur)
+        self:GiveStatusBar(bar, cur, max, self:Motion() == "GLIDE")
         bar:Show()
     end
     sb2:SetShown(center)
+    -- The spent part: the same amount, gliding, under a fill that jumps.
+    local drains = self:Motion() == "DRAIN"
+    if drains then
+        self:LayoutSecretBars(self.trailBars[1], self.trailBars[2])
+        local r, g, b, a = AR.TrailColor(c1)
+        for _, bar in ipairs(self.trailBars) do
+            pcall(bar.SetStatusBarColor, bar, r, g, b, a)
+            self:GiveStatusBar(bar, cur, max, true)
+        end
+    end
+    self.trailBars[1]:SetShown(drains)
+    self.trailBars[2]:SetShown(drains and center)
+    -- Only now: GiveStatusBar starts the first secret amount from where
+    -- the readable fill was.
+    self.showingSecret = true
+    self:StopMove()
     self:PlaceSecretSpark(self.spark, sb:GetStatusBarTexture(), self:SecretEdge(false))
     if center then
         self:PlaceSecretSpark(self.spark2, sb2:GetStatusBarTexture(), self:SecretEdge(true))
@@ -3087,7 +3719,7 @@ end
 
 --------------------------------------------------------------------------
 -- Secret points
--- A count of points that is secret in combat (Soul Fragments) can't be
+-- A count of points that is secret in combat (Soul Fragments, Bone Shield) can't be
 -- compared, so the pips can't be told apart by addon code. Each pip gets
 -- a status bar running from its place minus one to its place, handed the
 -- count as it is: the game fills it when the count reaches that pip. A
@@ -3105,15 +3737,125 @@ function Bar:UsesSecretPips()
     return def ~= nil and def.secretPips == true and AR.IsSegmented(self.config)
 end
 
+-- Pip step fonts (Media/Fonts/NyxPipStep<N>.ttf, built by the project's
+-- tools/make_pip_fonts.py). In font N every digit is 1 em wide, and digits
+-- N and up are 6 em wide. From 12.2 the game no longer lets addon code
+-- hand a secret count to a status bar, but a font string still takes it
+-- and the game lays the text out at its own width. Each pip gets a
+-- see-through font string in its own place's font showing the count
+-- AR.PIP_FONT_REPEAT times in a row, and a clipping frame whose right edge
+-- is the text's right edge pulled back by one em per copy: 0 wide while
+-- the count is below the pip's place, 5 em per copy once it reaches it.
+-- The pip's lit look sits in that frame.
+-- The game draws each glyph into a texture page in screen pixels, and a
+-- glyph wider than 255 px crashes the client (fatal error
+-- "freedPixels >= pixelsNeeded" in GxuFont; 12.2 PTR, December 12, 2026:
+-- 288 px at 1 pixel per unit, and 336 px from a 240 unit glyph at UI scale
+-- 1.0 on 1080p). So the digits stay small (size 8, 48 units for the widest)
+-- and the count is repeated to make the frame wide enough, and the size
+-- drops further when a pixel is larger (AR.PipFontSizeFor).
+AR.PIP_FONT_PATH = "Interface\\AddOns\\NyxStudio\\Media\\Fonts\\NyxPipStep%d.ttf"
+AR.PIP_FONT_SIZE = 8
+AR.PIP_FONT_REPEAT = 8
+-- Hexadecimal, so 10 to 15 (a to f) stay one digit: Bone Shield goes to 12.
+AR.PIP_FONT_FORMAT = string.rep("%x", AR.PIP_FONT_REPEAT)
+AR.PIP_FONT_MAX = 12
+-- The widest glyph allowed, in screen pixels (the client's limit is 255).
+AR.PIP_GLYPH_MAX_PX = 200
+
+-- Returns the font size for a font string, at most AR.PIP_FONT_SIZE and
+-- small enough that its widest digit (6 em) stays within
+-- AR.PIP_GLYPH_MAX_PX screen pixels at the region's scale.
+function AR.PipFontSizeFor(region)
+    local px = 1
+    local okS, eff = pcall(region.GetEffectiveScale, region)
+    local _, h = 0, 768
+    if GetPhysicalScreenSize then _, h = GetPhysicalScreenSize() end
+    if okS and type(eff) == "number" and eff > 0 and type(h) == "number" and h > 0 then
+        px = eff * h / 768
+    end
+    local size = math.floor(AR.PIP_GLYPH_MAX_PX / (6 * px))
+    return math.max(1, math.min(AR.PIP_FONT_SIZE, size))
+end
+
+-- The game opens a font file a moment after a font string first asks for
+-- it: that SetFont returns false and the text measures 0 wide until the
+-- font is in (12.2 PTR, December 12, 2026). So every step font is asked
+-- for once while the add-on loads, on font strings that keep it, and the
+-- check below only measures; it never sets the font again.
+-- The game also lays text out by each glyph's drawn width, so the fonts
+-- draw a bar across every digit.
+do
+    local holder = CreateFrame("Frame", nil, UIParent)
+    holder:SetSize(1, 1)
+    holder:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -100, 100)
+    holder:SetAlpha(0)
+    AR.pipFontPreload = {}
+    for n = 1, AR.PIP_FONT_MAX do
+        local t = holder:CreateFontString(nil, "OVERLAY")
+        t:SetPoint("LEFT", holder, "LEFT", 0, 0)
+        pcall(t.SetFont, t, AR.PIP_FONT_PATH:format(n), AR.PipFontSizeFor(t), "")
+        pcall(t.SetText, t, ("%x"):format(n))
+        AR.pipFontPreload[n] = t
+    end
+end
+
+-- Whether the step fonts are in and measure as built: the readable "1" in
+-- step font 1 is 6 em wide. Only a pass is kept, so a font still loading
+-- is measured again later.
+local pipFontsWork = false
+function AR.PipFontsWork()
+    if pipFontsWork then return true end
+    local t = AR.pipFontPreload and AR.pipFontPreload[1]
+    if not t then return false end
+    local okF, _, size = pcall(t.GetFont, t)
+    size = (okF and tonumber(size)) or AR.PIP_FONT_SIZE
+    local ok, w = pcall(t.GetStringWidth, t)
+    pipFontsWork = ok and type(w) == "number" and not AR.IsSecret(w) and w > size * 3
+    return pipFontsWork
+end
+
+-- Builds the pip's font layer on first use: the see-through text and the
+-- clipping frame that follows it (see AR.PIP_FONT_PATH).
+function Bar:SecretPipFontLayer(pip, layer)
+    if layer.fontClip then return end
+    local text = pip:CreateFontString(nil, "BACKGROUND")
+    pcall(text.SetTextColor, text, 1, 1, 1, 0)
+    if text.SetWordWrap then text:SetWordWrap(false) end
+    text:SetPoint("LEFT", pip, "LEFT", 0, 0)
+    local clip = CreateFrame("Frame", nil, pip)
+    clip:SetFrameLevel((pip:GetFrameLevel() or 1) + 2)
+    clip:SetPoint("TOPLEFT", pip, "TOPLEFT", 0, 0)
+    clip:SetPoint("BOTTOMLEFT", pip, "BOTTOMLEFT", 0, 0)
+    if clip.SetClipsChildren then clip:SetClipsChildren(true) end
+    layer.fontText, layer.fontClip = text, clip
+end
+
+-- Sets the pip's font for its place at a size safe for its scale, and
+-- pulls the clip's right edge back by one em per copy of the count.
+function Bar:SetSecretPipFont(layer, place)
+    local size = AR.PipFontSizeFor(layer.fontText)
+    if layer.fontPlace == place and layer.fontSize == size then return end
+    pcall(layer.fontText.SetFont, layer.fontText, AR.PIP_FONT_PATH:format(place), size, "")
+    layer.fontClip:SetPoint("RIGHT", layer.fontText, "RIGHT", -size * AR.PIP_FONT_REPEAT, 0)
+    layer.fontPlace, layer.fontSize = place, size
+end
+
 -- Returns the pip's secret-point layer, building it on first use: a
 -- status bar over the pip whose own fill is invisible, a frame clipped to
--- that fill and the lit-look texture inside it.
-function Bar:SecretPipLayer(pip)
-    local layer = pip.secretLayer
+-- that fill and the lit-look texture inside it. Where the game refuses
+-- the status bar (12.2), Bar:ShowSecretPips moves the lit look into the
+-- font layer instead.
+-- over: the layer for the second round (overcharge), above the first. Its
+-- picture is two textures, like an overcharged pip's (Bar:ShowFlipFrame).
+function Bar:SecretPipLayer(pip, over)
+    local key = over and "secretOver" or "secretLayer"
+    local layer = pip[key]
     if layer then return layer end
+    local level = (pip:GetFrameLevel() or 1) + (over and 4 or 2)
     local sb = CreateFrame("StatusBar", nil, pip)
     sb:SetAllPoints(pip)
-    sb:SetFrameLevel((pip:GetFrameLevel() or 1) + 2)
+    sb:SetFrameLevel(level)
     sb:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
     pcall(sb.SetStatusBarColor, sb, 1, 1, 1, 0)
     pcall(sb.SetOrientation, sb, "HORIZONTAL")
@@ -3124,8 +3866,94 @@ function Bar:SecretPipLayer(pip)
     if clip.SetClipsChildren then clip:SetClipsChildren(true) end
     local lit = clip:CreateTexture(nil, "ARTWORK")
     layer = { bar = sb, clip = clip, lit = lit }
-    pip.secretLayer = layer
+    if over then
+        layer.lit2 = clip:CreateTexture(nil, "ARTWORK", nil, 1)
+        layer.lit2:SetBlendMode("ADD")
+        layer.lit2:SetAllPoints(lit)
+    end
+    pip[key] = layer
     return layer
+end
+
+-- Draws the overcharged look on the pip's second-round layer: the set's
+-- overcharge slices, or its full picture greyed and tinted in the
+-- overcharge color with a copy added as light.
+function Bar:DrawSecretOver(pip)
+    local layer = pip.secretOver
+    local a, b = layer.lit, layer.lit2
+    local set = self.pipSet and (pip.pipSetEntry or self.pipSet)
+    local c = AR.OverchargeColor(self.config)
+    a:ClearAllPoints()
+    layer.flipSheet, layer.slice = nil, nil
+    b:Hide()
+    if set and (set.still or set.flip) then
+        a:SetSize(pip.setW or pip:GetWidth(), pip.setH or pip:GetHeight())
+        a:SetPoint("CENTER", pip, "CENTER", 0, 0)
+        if set.still then
+            AR.ShowStillArt(a, set.litArt)
+            pcall(a.SetDesaturated, a, true)
+            a:SetVertexColor(c[1], c[2], c[3])
+        else
+            local sheet = set.flipOvercharge or AR.FlipSheets(set, false)
+            layer.flipSheet, layer.slice = sheet, set.flipOvercharge ~= nil
+            for _, t in ipairs({ a, b }) do pcall(t.SetTexture, t, AR.PipSheetPath(sheet)) end
+            pcall(a.SetDesaturated, a, not layer.slice)
+            pcall(b.SetDesaturated, b, not layer.slice)
+            if layer.slice then a:SetVertexColor(1, 1, 1) else a:SetVertexColor(c[1], c[2], c[3]) end
+            b:SetVertexColor(c[1], c[2], c[3])
+            b:SetAlpha(layer.slice and 1 or AR.OVERCHARGE_TINT_ADD)
+            b:Show()
+            self:ShowSecretOverFrame(layer, PipAnimates(self) and LoopFrameOf(self, pip) or nil)
+        end
+    else
+        a:SetAllPoints(pip)
+        pcall(a.SetTexCoord, a, 0, 1, 0, 1)
+        pcall(a.SetColorTexture, a, c[1], c[2], c[3], 1)
+    end
+    a:Show()
+end
+
+-- Shows idle frame f (nil: the full picture) on a second-round layer.
+function Bar:ShowSecretOverFrame(layer, f)
+    if layer.slice then
+        local k = f and (AR.FlipIdleCell(f) - AR.FLIP_IDLE_FIRST)
+        layer.lit:SetTexCoord(AR.PipFrameCoords(k and (AR.OVERCHARGE_A_IDLE + k) or AR.OVERCHARGE_A_FULL))
+        layer.lit2:SetTexCoord(AR.PipFrameCoords(k and (AR.OVERCHARGE_B_IDLE + k) or AR.OVERCHARGE_B_FULL))
+    else
+        local cell = f and AR.FlipIdleCell(f) or AR.FLIP_LIT_CELL
+        layer.lit:SetTexCoord(AR.PipFrameCoords(cell))
+        layer.lit2:SetTexCoord(AR.PipFrameCoords(cell))
+    end
+end
+
+-- Hands one layer the count: its picture shows once the count is place.
+function Bar:FeedSecretLayer(pip, layer, place, cur, useFont)
+    if useFont and place <= AR.PIP_FONT_MAX then
+        self:SecretPipFontLayer(pip, layer)
+        self:SetSecretPipFont(layer, place)
+        -- One argument per copy (AR.PIP_FONT_REPEAT, 8).
+        pcall(layer.fontText.SetFormattedText, layer.fontText, AR.PIP_FONT_FORMAT,
+            cur, cur, cur, cur, cur, cur, cur, cur)
+        -- Level with the status bar's clip, above the empty pip art.
+        layer.fontClip:SetFrameLevel(layer.clip:GetFrameLevel())
+        layer.lit:SetParent(layer.fontClip)
+        if layer.lit2 then layer.lit2:SetParent(layer.fontClip) end
+        layer.bar:Hide()
+        layer.fontClip:Show()
+    else
+        pcall(layer.bar.SetMinMaxValues, layer.bar, place - 1, place)
+        pcall(layer.bar.SetValue, layer.bar, cur)
+        layer.lit:SetParent(layer.clip)
+        if layer.lit2 then layer.lit2:SetParent(layer.clip) end
+        if layer.fontClip then layer.fontClip:Hide() end
+        layer.bar:Show()
+    end
+end
+
+local function HideSecretLayer(layer)
+    if not layer then return end
+    layer.bar:Hide()
+    if layer.fontClip then layer.fontClip:Hide() end
 end
 
 -- Draws the pip's lit look on its secret-point layer's texture: the set's
@@ -3149,7 +3977,7 @@ function Bar:DrawSecretLit(pip, c1, c2)
             AR.ApplyPipColor(tex, pipArt, true)
             pcall(tex.SetDesaturated, tex, false)
             layer.flipSheet = fillSheet
-            tex:SetTexCoord(AR.PipFrameCoords(PipAnimates(self) and AR.FlipIdleCell(self.pipLoopFrame or 0) or AR.FLIP_LIT_CELL))
+            tex:SetTexCoord(AR.PipFrameCoords(PipAnimates(self) and AR.FlipIdleCell(LoopFrameOf(self, pip)) or AR.FLIP_LIT_CELL))
         end
     else
         tex:SetAllPoints(pip)
@@ -3170,6 +3998,7 @@ function Bar:ShowSecretPips(cur, max)
         self.secretBar:Hide()
         self.secretBlendClip:Hide()
         self.secretBar2:Hide()
+        for _, sb in ipairs(self.trailBars) do sb:Hide() end
         self.pipMax = nil
     end
     max = tonumber(max) or 0
@@ -3183,18 +4012,32 @@ function Bar:ShowSecretPips(cur, max)
     self.spark:Hide()
     self.spark2:Hide()
     self.overflowCount = nil
-    self:UpdatePipFill(0, math.max(max, 0), c1, c2)
+    -- Two rounds on the same pips: half the pips, each with a second layer.
+    local half = AR.UsesOverflow(cfg) and AR.OverflowAt(cfg, max) or nil
+    self:UpdatePipFill(0, math.max(half or max, 0), c1, c2)
     local total = self.pipMax or 0
+    -- Which pips are lit isn't known, so every big cooldown glow is even.
+    for i, g in ipairs(self.boostGlows or {}) do
+        if i <= total and g:IsShown() then self:SetGlowAlpha(g, AR.BOOST_GLOW_SECRET) end
+    end
+    -- Status bars where the game still takes the count; the step fonts
+    -- where it refuses (12.2).
+    local useFont = AR.SecretCountRefused and AR.SecretCountRefused(cur) and AR.PipFontsWork()
     for i, pip in ipairs(self.pips) do
         if i <= total and pip:IsShown() then
             local layer = self:SecretPipLayer(pip)
             local place = (self.pipOrder and self.pipOrder[i]) or i
-            pcall(layer.bar.SetMinMaxValues, layer.bar, place - 1, place)
-            pcall(layer.bar.SetValue, layer.bar, cur)
+            self:FeedSecretLayer(pip, layer, place, cur, useFont)
             self:DrawSecretLit(pip, c1, c2)
-            layer.bar:Show()
-        elseif pip.secretLayer then
-            pip.secretLayer.bar:Hide()
+            if half and place + half <= max then
+                self:FeedSecretLayer(pip, self:SecretPipLayer(pip, true), place + half, cur, useFont)
+                self:DrawSecretOver(pip)
+            else
+                HideSecretLayer(pip.secretOver)
+            end
+        else
+            HideSecretLayer(pip.secretLayer)
+            HideSecretLayer(pip.secretOver)
         end
     end
     self.showingSecretPips = true
@@ -3207,7 +4050,8 @@ end
 function Bar:HideSecretPips()
     self.showingSecretPips = false
     for _, pip in ipairs(self.pips) do
-        if pip.secretLayer then pip.secretLayer.bar:Hide() end
+        HideSecretLayer(pip.secretLayer)
+        HideSecretLayer(pip.secretOver)
     end
 end
 
@@ -3216,9 +4060,9 @@ end
 -- middle, like Reveal's: secretBar grows toward the right (or top),
 -- secretBar2 toward the left (or bottom). Each takes the whole value, so
 -- each half fills by the same share. Returns true for center growth.
-function Bar:LayoutSecretBars()
+function Bar:LayoutSecretBars(first, second)
     local cfg, frame = self.config, self.frame
-    local sb, sb2 = self.secretBar, self.secretBar2
+    local sb, sb2 = first or self.secretBar, second or self.secretBar2
     local vertical = cfg.orientation == "VERTICAL"
     for _, bar in ipairs({ sb, sb2 }) do
         bar:ClearAllPoints()
@@ -3862,7 +4706,8 @@ function Bar:UpdateMoveHandles()
     local level = math.min(9000, (self.frame:GetFrameLevel() or 1) + 70)
     for key in pairs(AR.RESIZE_HANDLES) do
         local hdl = self.moveHandles[key]
-        if on and not each and not AR.IsPipGroup(self.config) then
+        -- Move Mode draws handles of its own (Shared/MoveMode.lua).
+        if on and not each and not AR.IsPipGroup(self.config) and not AV.MoveMode then
             hdl = hdl or self:BuildResizeHandle(key)
             self.moveHandles[key] = hdl
             hdl:SetFrameLevel(level + 2)
@@ -3882,6 +4727,7 @@ function Bar:UpdateMoveHandles()
             m:SetAllPoints(self.pips[i])
             m:SetFrameLevel(level)
             m:Show()
+            m.nyxPipNumber = i
             AV.UI.ShowMoverPlate(m, true, tostring(i))
             -- Above the pip's plate, which sits 60 levels over the pip.
             m.sizeHandle:SetFrameLevel(math.min(9000, level + 65))

@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/CastBar/CastBar.lua
--- Last updated: December 6, 2026 9:47pm Pacific
+-- Last updated: December 28, 2026 11:30pm Pacific
 --
 -- The player cast bar: a fill that grows forward, in reverse or outward
 -- from the center, in one color or a two-color gradient, a round spell
@@ -85,9 +85,10 @@ function AC.SampleIcon()
     return AC.FALLBACK_ICON
 end
 
--- The spell icon's size. The icon and its ring have one fixed size and
--- fit; only the border's thickness can change.
+-- The spell icon's size: cfg.castIconSize, ICON_SIZE unless changed.
+-- The ring always keeps its fit to the icon.
 AC.ICON_SIZE = 36
+AC.ICON_SIZE_MIN, AC.ICON_SIZE_MAX = 12, 96
 -- The ring for each icon shape (AV.ICON_RINGS in Shared/BarFrames.lua,
 -- shared with the tracker bars' icons).
 AC.RINGS = AV.ICON_RINGS
@@ -143,9 +144,15 @@ function AC.CreateDefaultCastBarConfig()
         -- (the left end, or the bottom end of a vertical bar) or "END"
         -- (the right end, or the top end).
         iconPosition = "MIDDLE",
+        -- The icon's size in pixels (its ring fits itself to it).
+        castIconSize = 36,
 
         -- The ring's tint. White leaves the ring texture's own colors.
         ringColor = { 1, 1, 1, 1 },
+        -- Match the bar: the ring and the icon's border take the bar's
+        -- color (AC.BarRGB).
+        ringMatch = false,
+        borderMatch = false,
         -- A solid border around the icon, in the icon's shape, borderSize
         -- pixels thick.
         showBorder = false,
@@ -166,6 +173,10 @@ function AC.CreateDefaultCastBarConfig()
         -- Its font size and color.
         instantNameSize = 12,
         instantNameColor = { 1, 1, 1, 1 },
+        -- What it draws in front of: "BAR" (the same layer as the bar),
+        -- "HIGH" or "TOOLTIP" (above everything), whatever the bar's own
+        -- layer is.
+        instantNameLayer = "BAR",
         -- Instant casts never shown: spells by ID (instantHidden[id] =
         -- true), and whole kinds of spell.
         instantHidden = {},
@@ -182,7 +193,12 @@ function AC.CreateDefaultCastBarConfig()
         -- How a channeled spell fills a bar that grows from the center:
         -- "OUT" from the middle out (like a cast), "SHRINK" starting full
         -- and emptying toward the middle, "EDGES" from both ends inward.
-        channelCenterMode = "OUT",
+        channelCenterMode = "SHRINK",
+        -- How a channeled spell fills a bar that grows forward or in
+        -- reverse: "DRAIN" starting full and emptying back toward where
+        -- the bar starts (the game's own cast bar does this), "FILL"
+        -- filling like a cast.
+        channelFill = "DRAIN",
         -- On an empowered cast the fill takes the color of the stage you
         -- have reached (stageColor1 to stageColor4); before stage 1 it
         -- keeps the normal fill colors.
@@ -344,12 +360,15 @@ function AC.FillDefaults(cfg)
     -- Layer order was removed: the backdrop art is always behind.
     cfg.artLayerOrder = nil
     if cfg.fillGradientDir ~= "HORIZONTAL" and cfg.fillGradientDir ~= "VERTICAL" then cfg.fillGradientDir = nil end
-    -- The icon and ring have a fixed size and fit.
+    cfg.castIconSize = math.max(AC.ICON_SIZE_MIN, math.min(AC.ICON_SIZE_MAX, tonumber(cfg.castIconSize) or AC.ICON_SIZE))
+    -- Settings from before castIconSize; the ring has a fixed fit.
     cfg.iconSize, cfg.ringScale, cfg.ringOffsetX, cfg.ringOffsetY = nil, nil, nil, nil
     if cfg.iconShape ~= "SQUARE" then cfg.iconShape = "ROUND" end
     cfg.ringArt = AV.CleanRingArt(cfg.ringArt)
     cfg.ringGlow = AV.CleanRingGlow(cfg.ringGlow)
     if cfg.glowMatch ~= false then cfg.glowMatch = true end
+    if cfg.instantNameLayer ~= "HIGH" and cfg.instantNameLayer ~= "TOOLTIP" then cfg.instantNameLayer = "BAR" end
+    cfg.ringMatch, cfg.borderMatch = cfg.ringMatch == true, cfg.borderMatch == true
     if type(cfg.glowColor) ~= "table" then cfg.glowColor = { 1, 1, 1, 1 } end
     -- Spark sizes are Normal or Thick; "LARGE" loads as Thick.
     if cfg.sparkSize == "LARGE" then cfg.sparkSize = "THICK" end
@@ -359,6 +378,7 @@ function AC.FillDefaults(cfg)
     cfg.borderSize = math.max(1, math.min(AC.BORDER_MAX, math.floor((tonumber(cfg.borderSize) or 2) + 0.5)))
     cfg.fillOpacity = math.max(AC.FILL_OPACITY_MIN, math.min(1, tonumber(cfg.fillOpacity) or 1))
     if cfg.fillArtFill ~= "REVEAL" then cfg.fillArtFill = nil end
+    if cfg.animShapeFree ~= true then cfg.animShapeFree = nil end
     if cfg.fillArt ~= nil and type(cfg.fillArt) ~= "table" then cfg.fillArt = nil end
     -- A stage picture is an art setting; an old Nyx fill name goes.
     for i = 1, 4 do
@@ -602,7 +622,7 @@ function AC.ApplyIconPieces(P, cfg, L, frame)
     P.iconSquare:SetShown(not round)
 
     local bs = L.iconSize + 2 * (L.border or 0)
-    local bc = cfg.borderColor or { 0, 0, 0, 1 }
+    local bc = cfg.borderMatch and { AC.BarRGB(cfg) } or cfg.borderColor or { 0, 0, 0, 1 }
     for _, b in ipairs({ P.borderRound, P.borderSquare }) do
         b:ClearAllPoints()
         b:SetSize(bs, bs)
@@ -616,14 +636,16 @@ function AC.ApplyIconPieces(P, cfg, L, frame)
     P.borderSquare:SetShown(showBorder and not round)
 
     pcall(P.ringRound.SetTexture, P.ringRound, AC.RINGS.ROUND.texture)
+    pcall(P.ringSquare.SetTexture, P.ringSquare, AC.RINGS.SQUARE.texture)
     for _, r in ipairs({ P.ringRound, P.ringSquare }) do
         r:ClearAllPoints()
         r:SetSize(L.ringSize, L.ringSize)
         r:SetPoint("CENTER", P.iconFrame, "CENTER", L.ringX, L.ringY)
     end
-    -- A relic ring replaces the round ring's picture.
-    AV.ApplyRelicRing(P.ringRound, cfg.ringArt, P.iconFrame, L.iconSize)
-    for _, r in ipairs({ P.ringRound, P.ringSquare }) do AC.TintRing(r, cfg.ringColor) end
+    -- Any other ring art replaces the ring's picture.
+    AV.ApplyRingArt(round and P.ringRound or P.ringSquare, cfg.ringArt, P.iconFrame, L.iconSize, L.iconSize, round)
+    local ringRGB = { AC.RingRGB(cfg) }
+    for _, r in ipairs({ P.ringRound, P.ringSquare }) do AC.TintRing(r, ringRGB) end
     local showRing = cfg.showRing and true or false
     P.ringRound:SetShown(showRing and round)
     P.ringSquare:SetShown(showRing and not round)
@@ -665,11 +687,14 @@ AC.TEXT_GAP = 3
 
 -- Returns the ring fit (from AC.RINGS) for cfg's icon shape.
 function AC.RingFit(cfg)
-    return AC.RINGS[cfg.iconShape == "SQUARE" and "SQUARE" or "ROUND"]
+    local round = cfg.iconShape ~= "SQUARE"
+    local e = AV.EdgeFor and AV.EdgeFor(round, cfg.ringArt)
+    if e then return { size = e.size, x = 0, y = 0 } end
+    return AC.RINGS[round and "ROUND" or "SQUARE"]
 end
 
 -- Returns the layout for cfg on a w by h bar, every size times scale
--- (1 by default): point (on the bar), iconSize, border (its thickness, 0
+-- (1 by default): point (on the bar), iconSize (from cfg.castIconSize), border (its thickness, 0
 -- when off), ringSize, ringX and ringY (the ring's center from the
 -- icon's center), and name and time, each { point, relativePoint, x,
 -- y, justify } for placing that text on the bar. On a horizontal bar the
@@ -679,7 +704,7 @@ end
 -- that end.
 function AC.IconLayout(cfg, w, h, scale)
     scale = scale or 1
-    local iconSize = AC.ICON_SIZE * scale
+    local iconSize = (tonumber(cfg.castIconSize) or AC.ICON_SIZE) * scale
     local fit = AC.RingFit(cfg)
     local ringSize = iconSize * fit.size
     local ringX, ringY = ringSize * fit.x, ringSize * fit.y
@@ -792,7 +817,7 @@ function CastBar:ApplySkin()
     self.clipFull = false
     self:ApplyModelFillMode()
     if not self.config.locked then
-        pcall(self.frame.SetBackdropBorderColor, self.frame, AV.UI.MOVER_TEAL[1], AV.UI.MOVER_TEAL[2], AV.UI.MOVER_TEAL[3], 1)
+        pcall(self.frame.SetBackdropBorderColor, self.frame, AV.UI.MoverColor("Cast bar")[1], AV.UI.MoverColor("Cast bar")[2], AV.UI.MoverColor("Cast bar")[3], 1)
     end
 end
 
@@ -930,7 +955,9 @@ end
 -- shows, and the rules never hide it while the NyxStudio window is open.
 function CastBar:HiddenByShowWhen()
     local cfg = self.config
-    if type(cfg) ~= "table" or cfg.locked == false then return false end
+    if type(cfg) ~= "table" then return false end
+    if AC.IsDeleted() then return true end
+    if cfg.locked == false then return false end
     return not AV.ShowsNow(cfg)
 end
 
@@ -969,11 +996,18 @@ function CastBar:SetupDragging()
     frame:SetMovable(true)
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", function(f)
-        if not self.config.locked then f:StartMoving() end
+        if AV.MoveMode and AV.MoveMode.TakeDrag(f) then return end
+        if not self.config.locked then
+            f:StartMoving()
+            AV.Snap.Begin(f)
+        end
     end)
     frame:SetScript("OnDragStop", function(f)
+        if AV.MoveMode and AV.MoveMode.DropDrag(f) then return end
         f:StopMovingOrSizing()
         local cfg = self.config
+        -- Snapping (Shared/Snap.lua) may move it and attach it first.
+        AV.Snap.Before(f, cfg)
         -- The offset is stored against the configured attach target (the
         -- drag reports the screen), then the bar is re-attached to it.
         AV.SaveDraggedOffset(f, cfg)
@@ -982,6 +1016,7 @@ function CastBar:SetupDragging()
     end)
     -- The move pointer shows over the bar while it is unlocked.
     AV.UI.AttachMoveCursor(frame, function() return not self.config.locked end)
+    AV.Snap.Register(frame, function() return self.config end)
 end
 
 --------------------------------------------------------------------------
@@ -989,6 +1024,20 @@ end
 -- Each function pushes one part of self.config onto the frames made by
 -- CastBar:Build. CastBar:ApplyAll runs all of them.
 --------------------------------------------------------------------------
+
+-- A name too long for its half of a bar with the icon in the middle is
+-- written a little smaller before it's cut short.
+function CastBar:FitName()
+    local fs = self.nameText
+    if not (fs.SetTextScale and fs.IsTruncated) then return end
+    pcall(function()
+        fs:SetTextScale(1)
+        if (fs:GetWidth() or 0) > 0 and self.config.showIcon and self.config.iconPosition == "MIDDLE" and fs:IsTruncated() then
+            fs:SetTextScale(0.85)
+            if fs:IsTruncated() then fs:SetTextScale(0.72) end
+        end
+    end)
+end
 
 -- Places the icon on the bar with its border and ring, and places the
 -- texts.
@@ -999,6 +1048,11 @@ function CastBar:ApplyIconLayout()
 
     AC.PlaceText(self.nameText, self.frame, L.name)
     AC.PlaceText(self.timeText, self.frame, L.time)
+    -- With the icon in the middle of the bar, a long name stops before it
+    -- (cut short with dots) rather than running on underneath.
+    local middle = cfg.showIcon and cfg.iconPosition == "MIDDLE" and cfg.orientation ~= "VERTICAL"
+    self.nameText:SetWordWrap(false)
+    self.nameText:SetWidth(middle and math.max(20, cfg.width / 2 - (tonumber(cfg.castIconSize) or cfg.height) * 0.62 - 6) or 0)
 end
 
 -- Shows the configured model on the scene's one actor (AV.GetSceneActor),
@@ -1095,19 +1149,34 @@ function CastBar:ApplyArtLayer()
     self:ApplyLevels()
 end
 
--- Returns the ring colour (r, g, b), which a border's Match uses.
--- Returns the icon glow's color: the bar's fill color while glowMatch is
--- on, else glowColor.
+-- Returns the color (r, g, b) "Match the bar" uses.
+function AC.BarRGB(cfg)
+    return AV.BarMatchRGB(cfg.fillArt, cfg.fillColor)
+end
+
+-- Returns the icon glow's color: the bar's while glowMatch is on, else
+-- glowColor.
 function AC.GlowRGB(cfg)
     cfg = type(cfg) == "table" and cfg or {}
-    local c = (cfg.glowMatch ~= false) and cfg.fillColor or cfg.glowColor
+    if cfg.glowMatch ~= false then return AC.BarRGB(cfg) end
+    local c = cfg.glowColor
     c = type(c) == "table" and c or { 1, 1, 1, 1 }
     return c[1] or 1, c[2] or 1, c[3] or 1
 end
 
+-- Returns the ring's color: the bar's while ringMatch is on, else
+-- ringColor.
 function AC.RingRGB(cfg)
+    if type(cfg) == "table" and cfg.ringMatch then return AC.BarRGB(cfg) end
     local c = type(cfg) == "table" and type(cfg.ringColor) == "table" and cfg.ringColor or { 1, 1, 1, 1 }
     return c[1] or 1, c[2] or 1, c[3] or 1
+end
+
+-- Returns the color the frame's Match uses: the bar's or the ring's.
+function AC.FrameRGB(cfg)
+    if type(cfg) == "table" and cfg.edgeMatchBar then return AC.BarRGB(cfg) end
+    local r, g, b = AC.RingRGB(cfg)
+    return AV.EdgeMatchRGB(type(cfg) == "table" and cfg.iconShape ~= "SQUARE" and cfg.ringArt or nil, r, g, b)
 end
 
 -- Draws the border around the bar, or hides it (no border).
@@ -1116,9 +1185,9 @@ end
 function CastBar:ApplyFrameArt()
     local cfg = self.config
     if not cfg.locked then
-        self.barFrame:Apply(AV.ShownBorder(cfg), self.frame, cfg.edgeSize, AV.UI.MOVER_TEAL[1], AV.UI.MOVER_TEAL[2], AV.UI.MOVER_TEAL[3], 1)
+        self.barFrame:Apply(AV.ShownBorder(cfg), self.frame, cfg.edgeSize, AV.UI.MoverColor("Cast bar")[1], AV.UI.MoverColor("Cast bar")[2], AV.UI.MoverColor("Cast bar")[3], 1)
     else
-        self.barFrame:Apply(AV.ShownBorder(cfg), self.frame, cfg.edgeSize, AV.BorderColor(cfg, AC.RingRGB(cfg)))
+        self.barFrame:Apply(AV.ShownBorder(cfg), self.frame, cfg.edgeSize, AV.BorderColor(cfg, AC.FrameRGB(cfg)))
     end
 end
 
@@ -1199,14 +1268,14 @@ function CastBar:ApplyAll()
     self.frame:SetSize(cfg.width, cfg.height)
     -- The Layer setting: what the bar draws in front of.
     AV.ApplyLayer(self.frame, cfg.strata)
-    self.frame:ClearAllPoints()
+    self:LayerInstantName()
 
     -- self.anchorLost is true when a named target cannot be found; the
     -- bar is then attached to the screen. It is not saved.
     local target, lost = AV.ResolveAnchorTarget(cfg)
     self.anchorLost = lost
-    cfg.x, cfg.y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight())
-    self.frame:SetPoint(cfg.point or "CENTER", target, cfg.relativePoint or "CENTER", cfg.x, cfg.y)
+    cfg.x, cfg.y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight(), cfg)
+    AV.PlaceOnTarget(self.frame, cfg, target, "The cast bar", 0, -260)
 
     self.backdropTex:SetColorTexture(AC.BackgroundColor(cfg))
 
@@ -1223,6 +1292,8 @@ function CastBar:ApplyAll()
     self:ApplyArtLayer()
     self:ApplyFrameArt()
     -- The painted slab behind the bar (Modules/Pips/Backings.lua).
+    -- Front layers go over the bar but under its text.
+    self.frontAnchor = self.top
     if AV.ApplyBarBacking then AV.ApplyBarBacking(self) end
     self:ApplyModelFillMode(self.lastPct)
     self:PaintFill(self:CurrentFillState())
@@ -1242,22 +1313,83 @@ function CastBar:ApplyAll()
     end
 end
 
+-- Deleting a bar. The bars themselves and which spec uses which are in
+-- Appearances.lua. A spec with no bar shows none, in Move Mode either, and
+-- the game's own cast bar comes back for it.
+function AC.IsDeleted()
+    return AC.Appearances ~= nil and AC.Appearances.NoBar()
+end
+
+-- The question asked before deleting the bar of an appearance key.
+function AC.DeleteQuestion(key)
+    local Ap = AC.Appearances
+    local id = tonumber(tostring(key):match("^spec:(%d+)$"))
+    if not id then
+        return "Take the Default cast bar off " .. AV.MyLabel() .. "? Your other characters keep it. Tick a spec under Visibility to use it here again."
+    end
+    local names = {}
+    for _, spec in ipairs(Ap.UsersOf(id)) do names[#names + 1] = spec.name end
+    local after = #names > 0 and (" " .. table.concat(names, ", ") .. (#names > 1 and " have" or " has") .. " no cast bar after this, and the game's own comes back there.") or ""
+    return ("Delete the cast bar \"%s\"?%s This can't be undone."):format(Ap.BarName(id), after)
+end
+
+-- Shows what the spec being played uses now, on the bar and on the page.
+function AC.BarsChanged()
+    local cb = AC.CastBar
+    AC.Appearances.ApplyActive()
+    if cb.frame and AC.IsDeleted() then
+        if cb.casting then cb:CastStop() end
+        cb.frame:Hide()
+    end
+    if AC.onBarsChanged then pcall(AC.onBarsChanged) end
+end
+
+function AC.DeleteBar(key)
+    local Ap = AC.Appearances
+    local id = tonumber(tostring(key):match("^spec:(%d+)$"))
+    if id then
+        Ap.DeleteBar(id)
+    else
+        for _, spec in ipairs(Ap.UsersOf("default")) do Ap.Assign(spec.id, "none") end
+    end
+    AC.BarsChanged()
+end
+
 -- Locks or unlocks the bar. A locked bar ignores the mouse and hides
 -- outside a cast. An unlocked bar has a green border, can be dragged, and
 -- shows the sample fill outside a cast.
 function CastBar:SetLocked(locked)
-    locked = locked and true or false
+    -- A deleted bar shows nowhere, Move Mode included.
+    locked = (locked or AC.IsDeleted()) and true or false
     self.config.locked = locked
     self.frame:EnableMouse(not locked)
     if self.barFrame then self:ApplyFrameArt() end
     AV.UI.ShowMoverPlate(self.frame, not locked, self.MoverLabel and self:MoverLabel() or "Cast bar",
-        { open = function() NS:OpenTab("castbar") end })
+        -- What Move Mode can do with it (Shared/MoveMode.lua).
+        { key = "cast:1", kind = "Cast bar",
+          open = function() NS:OpenTab("castbar") end,
+          remove = function() AC.DeleteBar(AC.Appearances.ActiveKey()) end,
+          removeText = AC.Appearances and AC.DeleteQuestion(AC.Appearances.ActiveKey()),
+          size = {
+              get = function() return self.frame:GetWidth(), self.frame:GetHeight() end,
+              keep = function() return AV.UsesAnimatedArt(self.config, { "fillArt", "artLayer" }) and not self.config.animShapeFree end,
+              set = function(w, h)
+                  self.config.width = math.floor(math.max(20, math.min(1000, w)) + 0.5)
+                  self.config.height = math.floor(math.max(4, math.min(300, h)) + 0.5)
+                  self:ApplyAll()
+              end,
+              -- The size belongs to the appearance in use.
+              done = function()
+                  if AC.Appearances then pcall(AC.Appearances.SaveActiveFromBar) end
+                  if AC.onMoved then pcall(AC.onMoved, self.config) end
+              end,
+          } })
     if locked then
         AV.UI.ResetMoveCursor()
         AC.SkinFrameForElvUI(self.frame, NS:MatchElvUI(), AV.ShownBorder(self.config) ~= nil)
         if not self.casting then self.frame:Hide() end
     else
-        pcall(self.frame.SetBackdropBorderColor, self.frame, AV.UI.MOVER_TEAL[1], AV.UI.MOVER_TEAL[2], AV.UI.MOVER_TEAL[3], 1)
+        pcall(self.frame.SetBackdropBorderColor, self.frame, AV.UI.MoverColor("Cast bar")[1], AV.UI.MoverColor("Cast bar")[2], AV.UI.MoverColor("Cast bar")[3], 1)
         self.frame:Show()
         if not self.casting then self:PreviewFill() end
     end
@@ -1613,13 +1745,19 @@ function CastBar:DrawStageSections(pct)
     for i = usedArt + 1, #self.sectionArt do self.sectionArt[i].clip:Hide() end
 end
 
--- Returns how the cast in info fills the bar: the channel setting for a
--- channeled (not empowered) spell on a bar growing from the center,
--- otherwise "OUT".
+-- Returns how the cast in info fills the bar. For a channeled (not
+-- empowered) spell: on a bar growing from the center, its Channels setting
+-- ("OUT", "SHRINK" or "EDGES"); on a bar growing forward or in reverse,
+-- "SHRINK" (full to empty) unless the bar's channels are set to fill.
+-- Anything else fills like a cast ("OUT").
 function AC.ChannelMode(cfg, info)
-    if info and info.channeling and not info.empowered and cfg.growth == "CENTER" then
-        local m = cfg.channelCenterMode
-        if m == "SHRINK" or m == "EDGES" then return m end
+    if info and info.channeling and not info.empowered then
+        if cfg.growth == "CENTER" then
+            local m = cfg.channelCenterMode
+            if m == "SHRINK" or m == "EDGES" then return m end
+        elseif cfg.channelFill ~= "FILL" then
+            return "SHRINK"
+        end
     end
     return "OUT"
 end
@@ -1749,6 +1887,7 @@ function CastBar:CastStart(castGUID, castBarID, info)
     self:SetIconOnly(false)
     self.frame:Show()
     if Present(info.name) then self.nameText:SetText(info.name) else self.nameText:SetText("") end
+    self:FitName()
     if Present(info.texture) then AC.SetIconTexture(self, info.texture) end
     self.empowerStage = info.stageFracs and 0 or nil
     self:ShowStageNumber()
@@ -2243,6 +2382,7 @@ function CastBar:ShowInstantName(name)
     end
     if not self.instantName then
         local layer = CreateFrame("Frame", nil, self.iconFrame)
+        self.instantNameFrame = layer
         layer:SetAllPoints(self.iconFrame)
         layer:SetFrameLevel(self.iconFrame:GetFrameLevel() + 10)
         local fs = layer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2250,6 +2390,7 @@ function CastBar:ShowInstantName(name)
         self.instantName = fs
     end
     local fs = self.instantName
+    self:LayerInstantName()
     local path = self.nameText:GetFont()
     local size = math.max(6, math.min(32, tonumber(self.config.instantNameSize) or 12))
     if path then pcall(fs.SetFont, fs, path, size, "OUTLINE") end
@@ -2259,6 +2400,19 @@ function CastBar:ShowInstantName(name)
     fs:SetPoint(spot[1], self.iconFrame, spot[2], spot[3], spot[4])
     fs:SetText(name)
     fs:Show()
+end
+
+-- Puts the instant cast name on its own layer. A fixed strata stays when
+-- the bar's changes.
+function CastBar:LayerInstantName()
+    local layer = self.instantNameFrame
+    if not layer then return end
+    local own = self.config.instantNameLayer
+    local strata = (own == "HIGH" or own == "TOOLTIP") and own or nil
+    pcall(function() layer:SetFixedFrameStrata(false) end)
+    pcall(layer.SetFrameStrata, layer, strata or self.iconFrame:GetFrameStrata())
+    pcall(layer.SetFrameLevel, layer, strata == "TOOLTIP" and 9000 or self.iconFrame:GetFrameLevel() + 10)
+    if strata then pcall(function() layer:SetFixedFrameStrata(true) end) end
 end
 
 -- Shows only the spell icon (on) or the whole bar (off): the bar fades
@@ -2469,6 +2623,7 @@ end
 -- default), so the bar's look can be checked without casting. loop keeps
 -- it repeating until the cast is stopped.
 function CastBar:PreviewCast(duration, loop, empowered, channel)
+    if AC.IsDeleted() then return end
     duration = duration or 3
     self.casting = true
     self.failing = false
@@ -2489,6 +2644,7 @@ function CastBar:PreviewCast(duration, loop, empowered, channel)
     }
     self.frame:Show()
     self.nameText:SetText(self.info.name)
+    self:FitName()
     AC.SetIconTexture(self, self.info.texture)
     self:PaintFill("NORMAL")
     self:ShowLag(AC.SAMPLE_LAG)

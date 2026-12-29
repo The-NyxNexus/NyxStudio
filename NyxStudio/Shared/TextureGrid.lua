@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/TextureGrid.lua
--- Last updated: November 18, 2026 8:13pm Pacific
+-- Last updated: December 14, 2026 10:00pm Pacific
 --
 -- A paged thumbnail grid of textures and atlases (AV.NewTextureGrid),
 -- used by the Texture Viewer's Browse page and the tools' art picker.
@@ -153,20 +153,27 @@ function AV.IsFavoriteArt(kind, value, crop)
     return false
 end
 
--- Puts a texture list item's picture on a texture: an atlas by name, a
--- texture by file ID or path (with its crop when it has one), in the
+-- Puts a texture list item's picture on a texture: an atlas by name, an
+-- animated fill as one playing frame, a texture by file ID or path (with
+-- its crop when it has one), in the
 -- Add blend when the item is made for it. Returns
 -- false when the game does not know the atlas.
 function AV.ShowArtItem(texture, item)
     -- Art made for the Add blend shows that way, so its glow reads on
     -- the dark cell.
     if texture.SetBlendMode then texture:SetBlendMode(item.blend == "ADD" and "ADD" or "BLEND") end
+    -- An animated fill shows one frame of its sheet and plays (or holds
+    -- still, as the player chose), never the whole sheet of stacked frames.
+    -- A tile reused for another picture stops stepping.
+    if AV.fillAnimTextures then AV.fillAnimTextures[texture] = nil end
+    local animName = item.kind ~= "ATLAS" and AV.FillAnimOf and AV.FillAnimOf(item.value)
+    if animName and AV.ShowFillAnim then return AV.ShowFillAnim(texture, animName) end
     if item.kind == "ATLAS" then
         texture:SetTexCoord(0, 1, 0, 1)
         return AV.SetTextureAtlas(texture, item.value)
     end
     local value = item.value
-    texture:SetTexture(tonumber(value) or value)
+    texture:SetTexture(tonumber(value) or AV.NyxFile(value))
     local c = item.crop
     if type(c) == "table" and #c == 4 then
         texture:SetTexCoord(c[1], c[2], c[3], c[4])

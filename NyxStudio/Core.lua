@@ -1,5 +1,5 @@
 -- NyxStudio/Core.lua
--- Last updated: December 7, 2026 7:28pm Pacific
+-- Last updated: December 29, 2026 12:15pm Pacific
 --
 -- Shared core for NyxStudio: the tool list, the account-wide settings
 -- (which tools are on, the window, the ElvUI look), the tab registry the
@@ -10,11 +10,11 @@
 local ADDON_NAME, NS = ...
 -- Most recent edit time of this addon's files, shown on the Home tab.
 NyxNexus_LastUpdated = NyxNexus_LastUpdated or {}
-NyxNexus_LastUpdated[ADDON_NAME] = "2026-12-07 19:28"
+NyxNexus_LastUpdated[ADDON_NAME] = "2026-12-29 12:15"
 
 -- Version shown on the Home tab. It matches the "## Version:" line in
 -- NyxStudio.toc.
-NS.Version = "1.0.0"
+NS.Version = "1.1.0"
 
 --------------------------------------------------------------------------
 -- Chat output
@@ -41,7 +41,7 @@ NS.ModuleOrder = {
     { key = "castbar",   label = "Cast Bar",      desc = "Your cast bar with a round spell icon, growth options and art behind it." },
     { key = "resources", label = "Resource Bars", desc = "Health, power and class resource bars with 3D model backgrounds." },
     { key = "pips",      label = "Pip Studio",    desc = "Your class's points (Combo Points, Holy Power, Runes) as icon pips, in any shape." },
-    { key = "cooldowns", label = "Buffs & Cooldowns", desc = "Styled buff bars, tracker bars with effects, and Cooldown Manager layouts per spec." },
+    { key = "cooldowns", label = "Abilities and Buffs", desc = "Nyx HUD, rows of ability icons, buff bars and Cooldown Manager layouts per spec." },
     { key = "textureviewer", label = "Texture Viewer", desc = "Browse the game's textures, atlases and stop motions, crop them and save favorites." },
     { key = "modelviewer",   label = "Model Viewer",   desc = "Browse the game's 3D effects, see them up close and save favorites." },
 }
@@ -149,6 +149,8 @@ do
         if name ~= ADDON_NAME then return end
         self:UnregisterEvent("ADDON_LOADED")
         pcall(NS.RefreshClassColors)
+        -- Before any tool places a piece (Shared/AnchorSupport.lua).
+        if NS.AV and NS.AV.ReadSavedScreen then pcall(NS.AV.ReadSavedScreen) end
     end)
 end
 
@@ -242,7 +244,7 @@ end
 -- (true) or locks (false) everything it shows. Each mover belongs to a
 -- tool key, so Move mode can be turned on for one tool alone. A tool that
 -- can show sample values registers a tester: fn(on). Move mode and test
--- values are never saved; both end when the NyxStudio window closes.
+-- values are never saved; test values end when the NyxStudio window closes.
 --------------------------------------------------------------------------
 
 NS.movers = NS.movers or {}
@@ -317,17 +319,6 @@ function NS:OnMoveModeChanged(fn)
     if type(fn) == "function" then table.insert(self.moveListeners, fn) end
 end
 
--- Options a tool adds to the Move mode panel: { label, get, set, tip }
--- (Window.lua draws them as check boxes).
-NS.moveOptions = NS.moveOptions or {}
-
--- Adds a check box to the Move mode panel.
-function NS:AddMoveOption(opt)
-    if type(opt) == "table" and type(opt.get) == "function" and type(opt.set) == "function" then
-        table.insert(self.moveOptions, opt)
-    end
-end
-
 -- Turns Move mode on or off for every tool, or with key for that tool
 -- alone. NS.moveMode is true while any tool is in Move mode. An error in
 -- one tool does not stop the rest.
@@ -361,9 +352,10 @@ function NS:SetTestMode(on)
     for _, fn in ipairs(self.testers) do pcall(fn, on) end
 end
 
--- Ends Move mode and test values. Runs when the window closes.
+-- Ends test values. Runs when the window closes. Move Mode stays on: its
+-- own panel has Done, and a piece's settings are often opened and closed
+-- while arranging (December 24, 2026).
 function NS:EndEditMode()
-    if self.moveMode then self:SetMoveMode(false) end
     if self.testMode then self:SetTestMode(false) end
 end
 
@@ -708,7 +700,8 @@ local TAB_WORDS = {
     home = "hub", hub = "hub", themes = "themes", theme = "themes", art = "themes",
     cast = "castbar", castbar = "castbar", bar = "castbar",
     resources = "resources", resource = "resources", power = "resources",
-    cooldowns = "cooldowns", cooldown = "cooldowns", cdm = "cooldowns", tracker = "cooldowns",
+    cooldowns = "cooldowns", cooldown = "cooldowns", cdm = "abilities", tracker = "abilities",
+    abilities = "abilities", buffs = "buffs", hud = "nyxhud", nyxhud = "nyxhud", pips = "pips", pip = "pips",
     viewer = "viewer", viewers = "viewer",
     textures = "textureviewer", texture = "textureviewer", atlases = "textureviewer", stopmotion = "textureviewer",
     models = "modelviewer", model = "modelviewer",
@@ -736,17 +729,12 @@ SlashCmdList["NYXSTUDIO"] = function(msg)
     elseif word == "pipflags" then
         -- Pictures flagged for pips (developer mode), newest first.
         if NS.AV and NS.AV.PrintPipFlags then NS.AV.PrintPipFlags() end
+    elseif (word == "fillreview" or word:match("^fillreview ")) and NS.FillReview then
+        -- Animated fill review (Shared/FillReview.lua), a developer tool
+        -- left out of a release build.
+        NS.FillReview.Command(strtrim and strtrim(word:sub(11)) or word:sub(12))
     elseif word == "dev clear" then
         if NS.AV and NS.AV.ConfirmClearDevChanges then NS.AV.ConfirmClearDevChanges() end
-    elseif word:match("^bbnudge") and not NS.RELEASE then
-        -- Developer copy only: moves upright buff bar names across their
-        -- bars for this session, to find the value that centers them.
-        local CD = NS:Module("cooldowns")
-        local BB = CD and CD.BuffBars
-        if BB and BB.SetUprightNudge then
-            local n = BB.SetUprightNudge(word:match("^bbnudge%s+(%-?[%d%.]+)"))
-            NS.Print(("upright buff bar names moved %s pixels across the bar (/studio bbnudge <number>; negative is left)."):format(tostring(n)))
-        end
     elseif (word == "probe" or word:match("^probe ")) and NS.Probe then
         -- The probe (Probe.lua) is left out of a release build.
         NS.Probe.Command(strtrim and strtrim(word:sub(6)) or word:sub(7))
@@ -756,7 +744,7 @@ SlashCmdList["NYXSTUDIO"] = function(msg)
     elseif TAB_WORDS[word] then
         NS:OpenTab(TAB_WORDS[word])
     else
-        NS.Print("/studio opens or closes the window. /studio home opens the Home tab. /studio themes, cast, resources, cooldowns, textures or models opens that tool (/studio viewer opens the viewer used last). /studio unlock and /studio lock turn Move mode on and off."
+        NS.Print("/studio opens or closes the window. /studio home opens the Home tab. /studio hud, cast, resources, pips, abilities, buffs, themes, textures or models opens that tool (/studio viewer opens the viewer used last). /studio unlock and /studio lock turn Move mode on and off."
             .. (NS.Probe and " /studio probe reports which game numbers are hidden right now." or ""))
     end
 end

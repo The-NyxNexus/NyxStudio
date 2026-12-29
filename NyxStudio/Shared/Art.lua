@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/Art.lua
--- Last updated: December 6, 2026 10:04pm Pacific
+-- Last updated: December 23, 2026 8:13pm Pacific
 --
 -- Flat 2D art for every tool: the "art cfg" table that describes one
 -- texture or atlas layer, AV.ApplyArtLayer which paints such a layer onto a
@@ -598,9 +598,15 @@ local function WatchSize(texture)
     local parent = texture.GetParent and texture:GetParent()
     if not parent or not parent.HookScript then return end
     texture.nyxArtWatched = true
+    -- In a protected call: a texture whose frame is anchored to one of the
+    -- game's locked frames can't be asked anything in combat (12.2), and its
+    -- size then changes every frame (a buff bar's fill clip).
     parent:HookScript("OnSizeChanged", function()
         local cfg = texture.nyxArtCfg
-        if cfg and texture:IsShown() then AV.ApplyArtLayer(texture, cfg) end
+        if not cfg then return end
+        pcall(function()
+            if texture:IsShown() then AV.ApplyArtLayer(texture, cfg) end
+        end)
     end)
 end
 
@@ -617,10 +623,330 @@ end
 -- coordinates (AV.ArtCornerCoords); "Keep shape, show it all" also makes
 -- the region smaller inside its anchors. rotation then turns the texture
 -- coordinates (AV.RotateTexCoords).
+--------------------------------------------------------------------------
+-- Animated fills
+-- A painted fill sheet (Media/FillAnims/NyxFillAnim_<name>.tga) holds 64
+-- frames of 256 x 16 in 2 columns and 32 rows, read left then right, top
+-- to bottom, looping. Art whose picture is one of them shows one frame,
+-- fitted like any picture, and AV.StepFillAnims moves its texture
+-- coordinates on to the next frame at the sheet's frame rate. Only the
+-- texture's own coordinates change, so it plays on NyxStudio's own bars
+-- in combat too; a texture the game has locked (a buff bar's fill in
+-- combat, on 12.2) is skipped.
+--------------------------------------------------------------------------
+
+AV.FILL_ANIM_PATH = "Interface\\AddOns\\NyxStudio\\Media\\FillAnims\\"
+AV.FILL_ANIM_COLUMNS, AV.FILL_ANIM_ROWS, AV.FILL_ANIM_FRAMES = 2, 32, 64
+-- One frame's size in pixels.
+AV.FILL_ANIM_W, AV.FILL_ANIM_H = 256, 16
+-- The animated fills that ship, with their frames a second, in the order
+-- the picker lists them. 25 kept from the review of December 14,
+-- 2026; the other 22 are in the project's _Shelf folder.
+AV.NYX_FILL_ANIMS = {
+    { name = "Dawnbreak", fps = 10 },
+    { name = "MidnightSmoke", fps = 12 },
+    { name = "Nebula", fps = 9 },
+    { name = "NorthernLights", fps = 11 },
+    { name = "Galaxies", fps = 10 },
+    { name = "FelFire", fps = 18 },
+    { name = "ChaosStorm", fps = 14 },
+    { name = "AboveTheClouds", fps = 10 },
+    { name = "CrashingWaves", fps = 12 },
+    { name = "BloomingVine", fps = 11 },
+    { name = "VoidGrasp", fps = 11 },
+    { name = "Stormsurge", fps = 14 },
+    { name = "Earthshaker", fps = 14 },
+    { name = "DemonSigils", fps = 14 },
+    { name = "WildRake", fps = 13 },
+    { name = "MoonPhases", fps = 8 },
+    { name = "LivingFlame", fps = 16 },
+    { name = "ToxicBrew", fps = 12 },
+    { name = "WitheringAsh", fps = 11 },
+    { name = "ThunderPeaks", fps = 14 },
+    { name = "CrimsonFlurry", fps = 14 },
+    { name = "ClockworkSands", fps = 12 },
+    { name = "SoulStream", fps = 12 },
+    { name = "ReapersArc", fps = 13 },
+    { name = "TrickstersFan", fps = 14 },
+}
+local ANIM_FPS = {}
+for _, a in ipairs(AV.NYX_FILL_ANIMS) do ANIM_FPS[a.name] = a.fps end
+
+-- The main color of each animated fill, read from its picture. "Match the
+-- bar" (rings, glows, borders and frames) uses it, so they match the
+-- painting and not the plain fill color hidden under it (December 23,
+-- 2026).
+AV.FILL_ANIM_COLORS = {
+    AboveTheClouds = { 0.40, 0.64, 0.89 },
+    BloomingVine = { 0.42, 0.88, 0.54 },
+    ChaosStorm = { 0.88, 0.33, 0.48 },
+    ClockworkSands = { 0.88, 0.66, 0.32 },
+    CrashingWaves = { 0.30, 0.73, 0.88 },
+    CrimsonFlurry = { 0.88, 0.33, 0.30 },
+    Dawnbreak = { 0.96, 0.70, 0.35 },
+    DemonSigils = { 0.45, 0.88, 0.30 },
+    Earthshaker = { 0.88, 0.71, 0.51 },
+    FelFire = { 0.63, 0.90, 0.30 },
+    Galaxies = { 0.32, 0.32, 0.88 },
+    LivingFlame = { 0.93, 0.51, 0.20 },
+    MidnightSmoke = { 0.67, 0.51, 0.88 },
+    MoonPhases = { 0.49, 0.57, 0.88 },
+    Nebula = { 0.88, 0.45, 0.76 },
+    NorthernLights = { 0.33, 0.57, 0.88 },
+    ReapersArc = { 0.88, 0.39, 0.40 },
+    SoulStream = { 0.40, 0.75, 0.78 },
+    Stormsurge = { 0.40, 0.62, 0.88 },
+    ThunderPeaks = { 0.57, 0.68, 0.88 },
+    ToxicBrew = { 0.59, 0.88, 0.29 },
+    TrickstersFan = { 0.56, 0.34, 0.88 },
+    VoidGrasp = { 0.61, 0.40, 0.88 },
+    WildRake = { 0.88, 0.57, 0.27 },
+    WitheringAsh = { 0.88, 0.57, 0.33 },
+}
+
+-- Returns the main color (r, g, b) of a fill picture (an art cfg), or nil
+-- when it isn't known: an animated fill's own color, with its tint on it;
+-- any other picture's tint, unless that is white.
+function AV.ArtRGB(art)
+    if type(art) ~= "table" or art.value == nil or art.value == "" then return nil end
+    local t = type(art.tint) == "table" and art.tint or {}
+    local r, g, b = t[1] or 1, t[2] or 1, t[3] or 1
+    if art.tintClass then
+        local cr, cg, cb = AV.PlayerClassRGB()
+        if cr then r, g, b = cr, cg, cb end
+    end
+    local own = AV.FILL_ANIM_COLORS[tostring(art.value):match("NyxFillAnim_(%w+)") or ""]
+    if own then return own[1] * r, own[2] * g, own[3] * b end
+    if r >= 0.999 and g >= 0.999 and b >= 0.999 then return nil end
+    return r, g, b
+end
+
+-- Returns the color (r, g, b) "Match the bar" uses: the fill picture's
+-- when it is known, else the plain fill color c.
+function AV.BarMatchRGB(art, c)
+    local r, g, b = AV.ArtRGB(art)
+    if r then return r, g, b end
+    c = type(c) == "table" and c or {}
+    return c[1] or 1, c[2] or 1, c[3] or 1
+end
+
+-- Returns the texture path of animated fill name.
+function AV.FillAnimPath(name)
+    return AV.FILL_ANIM_PATH .. "NyxFillAnim_" .. tostring(name)
+end
+
+-- Returns the path to give the game for one of NyxStudio's own art files:
+-- with ".blp" on the end when it ships as a .blp (Shared/BlpFiles.lua,
+-- made by tools/make_blp.py), so the game never picks an older .tga left
+-- beside it (when both are there and no ending is given, the game takes
+-- the .tga: seen in game December 15, 2026). Anything else (a file ID, an
+-- atlas, the game's own art, a path that already has an ending) comes back
+-- as it was. Saved settings keep paths without the ending.
+function AV.NyxFile(path)
+    if type(path) ~= "string" or path == "" then return path end
+    local list = AV.BLP_FILES
+    if not list then return path end
+    local key = path:gsub("/", "\\"):lower()
+    if list[key] then return path .. ".blp" end
+    return path
+end
+
+-- Returns the name and frame rate of an animated fill's texture path, or
+-- nil.
+function AV.FillAnimOf(value)
+    if type(value) ~= "string" then return nil end
+    local name = value:gsub("/", "\\"):match("[Ff]ill[Aa]nims\\NyxFillAnim_(%w+)$")
+    if name and ANIM_FPS[name] then return name, ANIM_FPS[name] end
+    return nil
+end
+
+-- The textures showing an animated fill: texture = { c = its coordinates
+-- on frame 0, fps, last = the frame shown }.
+AV.fillAnimTextures = setmetatable({}, { __mode = "k" })
+local animDriver
+
+-- Returns true while the player has the animated fills held still (the
+-- Home tab's "Animate Nyx animated fills" turned off; saved account-wide
+-- in NyxStudioDB.fillAnimStill). Requested December 14, 2026.
+function AV.FillAnimsStill()
+    local db = _G.NyxStudioDB
+    return type(db) == "table" and db.fillAnimStill == true
+end
+
+-- Sets whether the animated fills are held still, and redraws them now.
+function AV.SetFillAnimsStill(still)
+    if type(_G.NyxStudioDB) ~= "table" then return end
+    _G.NyxStudioDB.fillAnimStill = still and true or nil
+    for _, a in pairs(AV.fillAnimTextures) do a.last = -1 end
+    if AV.StepFillAnims and GetTime then AV.StepFillAnims(GetTime()) end
+end
+
+-- Moves every animated fill shown to its frame at time now.
+function AV.StepFillAnims(now)
+    local cols, rows, frames = AV.FILL_ANIM_COLUMNS, AV.FILL_ANIM_ROWS, AV.FILL_ANIM_FRAMES
+    for tex, a in pairs(AV.fillAnimTextures) do
+        local okV, vis = pcall(tex.IsVisible, tex)
+        if okV and vis then
+            -- Held on the first frame while the player has them still.
+            -- One picture can be held still too (its art cfg's still).
+            local f = (AV.FillAnimsStill() or a.still) and 0 or math.floor(now * a.fps) % frames
+            if f ~= a.last then
+                a.last = f
+                local du, dv = (f % cols) / cols, math.floor(f / cols) / rows
+                local c = a.c
+                pcall(tex.SetTexCoord, tex, c[1] + du, c[2] + dv, c[3] + du, c[4] + dv, c[5] + du, c[6] + dv, c[7] + du, c[8] + dv)
+            end
+        end
+    end
+end
+
+-- Starts the driver that steps the animated fills (once).
+local function StartFillAnims()
+    if animDriver or type(CreateFrame) ~= "function" then return end
+    animDriver = CreateFrame("Frame")
+    animDriver:SetScript("OnUpdate", function()
+        if next(AV.fillAnimTextures) and GetTime then AV.StepFillAnims(GetTime()) end
+    end)
+end
+
+-- Shows animated fill name on texture as a plain picture (its first
+-- frame, the whole texture) and steps it like any animated fill. Returns
+-- true when name is an animated fill that ships.
+function AV.ShowFillAnim(texture, name)
+    if not texture then return false end
+    AV.fillAnimTextures[texture] = nil
+    local _, fps = AV.FillAnimOf(AV.FillAnimPath(name))
+    if not fps then return false end
+    texture:SetTexture(AV.NyxFile(AV.FillAnimPath(name)))
+    texture:SetTexCoord(0, 1 / AV.FILL_ANIM_COLUMNS, 0, 1 / AV.FILL_ANIM_ROWS)
+    AV.fillAnimTextures[texture] = { c = { texture:GetTexCoord() }, fps = fps, last = -1 }
+    StartFillAnims()
+    return true
+end
+
+-- Returns an animated fill's frames a second, or nil.
+function AV.FillAnimInfo(name)
+    for _, a in ipairs(AV.NYX_FILL_ANIMS) do
+        if a.name == name then return a.fps end
+    end
+    return nil
+end
+
+--------------------------------------------------------------------------
+-- Animated fill shape and companion background (December 14, 2026)
+-- The animated fills are painted 16 times as long as they are thick
+-- (frames 256 x 16). A bar with one keeps that shape unless the player
+-- chose to size it freely (cfg.animShapeFree), and picking one as a fill
+-- texture brings the same painting's Nyx background. Used by Resource
+-- Bars and the Cast Bar.
+--------------------------------------------------------------------------
+AV.ANIM_RATIO = 16
+AV.ANIM_SIZES = {
+    { key = "S", text = "Small", long = 160, short = 10 },
+    { key = "M", text = "Medium", long = 192, short = 12 },
+    { key = "L", text = "Large", long = 256, short = 16 },
+    { key = "XL", text = "Extra large", long = 320, short = 20 },
+    { key = "XXL", text = "Huge", long = 384, short = 24 },
+}
+
+-- Returns true when any of cfg[keys...] is a Nyx animated fill.
+function AV.UsesAnimatedArt(cfg, keys)
+    if type(cfg) ~= "table" then return false end
+    for _, k in ipairs(keys) do
+        local art = cfg[k]
+        if type(art) == "table" and AV.FillAnimOf(art.value) then return true end
+    end
+    return false
+end
+
+-- Returns a bar cfg's long and short side.
+local function AnimSides(cfg)
+    local w, h = tonumber(cfg.width) or 200, tonumber(cfg.height) or 22
+    if cfg.orientation == "VERTICAL" then return h, w end
+    return w, h
+end
+
+-- Sets a bar cfg's long and short side.
+local function SetAnimSides(cfg, long, short)
+    if cfg.orientation == "VERTICAL" then cfg.width, cfg.height = short, long else cfg.width, cfg.height = long, short end
+end
+
+-- Returns true when the bar is (within half a step) 16 times as long as
+-- thick.
+function AV.HasAnimShape(cfg)
+    local long, short = AnimSides(cfg)
+    return math.abs(long - short * AV.ANIM_RATIO) <= AV.ANIM_RATIO / 2
+end
+
+-- Gives the bar the 16:1 shape, keeping its length (thickness at least 4).
+function AV.FitAnimShape(cfg)
+    local long = AnimSides(cfg)
+    local short = math.max(4, math.floor(long / AV.ANIM_RATIO + 0.5))
+    SetAnimSides(cfg, short * AV.ANIM_RATIO, short)
+end
+
+-- Sets the bar to one of AV.ANIM_SIZES (by key). Returns true when found.
+function AV.SetAnimSize(cfg, key)
+    for _, s in ipairs(AV.ANIM_SIZES) do
+        if s.key == key then SetAnimSides(cfg, s.long, s.short); return true end
+    end
+    return false
+end
+
+-- Returns the key of the AV.ANIM_SIZES size the bar has, or nil.
+function AV.AnimSizeOf(cfg)
+    local long, short = AnimSides(cfg)
+    for _, s in ipairs(AV.ANIM_SIZES) do
+        if s.long == long and s.short == short then return s.key end
+    end
+    return nil
+end
+
+-- The ratio (width over height) the size sliders keep while locked.
+function AV.AnimLockRatio(cfg)
+    return cfg.orientation == "VERTICAL" and 1 / AV.ANIM_RATIO or AV.ANIM_RATIO
+end
+
+-- The menu choices for AV.ANIM_SIZES.
+function AV.AnimSizeChoices()
+    local list = {}
+    for _, z in ipairs(AV.ANIM_SIZES) do
+        list[#list + 1] = { value = z.key, text = ("%s (%d x %d)"):format(z.text, z.long, z.short) }
+    end
+    return list
+end
+
+-- The question asked before sizing a bar with an animated fill freely.
+AV.ANIM_SHAPE_QUESTION = "Nyx animated fills are painted to be 16 times as long as they are thick (like 256 x 16). Other shapes stretch or squash the painting.\n\nSize this bar freely anyway?"
+
+-- Returns the background art that goes with fill art fillArt when it is
+-- a Nyx animated fill: the same painting's Nyx background, made from back
+-- (the bar's background art now, kept for its other settings) or a new
+-- art cfg. Returns nil when nothing should change: fillArt isn't an
+-- animated fill, it has no background, back is already it, or back is a
+-- picture of the player's own (not a Nyx background).
+function AV.CompanionBack(fillArt, back)
+    local name = type(fillArt) == "table" and AV.FillAnimOf(fillArt.value)
+    if not name or not AV.NyxBackPath then return nil end
+    local known = false
+    for _, b in ipairs(AV.NYX_BACKS or {}) do if b == name then known = true end end
+    if not known then return nil end
+    local value = type(back) == "table" and tostring(back.value or "") or ""
+    if value ~= "" and value:find(AV.BACK_PATH, 1, true) ~= 1 then return nil end
+    local path = AV.NyxBackPath(name)
+    if value == path then return nil end
+    local new = {}
+    if type(back) == "table" then for k, v in pairs(back) do new[k] = v end else new = AV.CreateDefaultArtLayerConfig() end
+    new.blend = new.blend or "BLEND"
+    AV.CopyArtPick(new, { kind = "TEXTURE", value = path, width = 512, height = AV.NYX_FILL_HEIGHT, fitMode = "FILL" })
+    return new
+end
+
 function AV.ApplyArtLayer(texture, cfg)
     if not texture then return false end
     RestoreRegion(texture)
     texture.nyxArtCfg = nil
+    AV.fillAnimTextures[texture] = nil
 
     if not cfg then
         texture:Hide()
@@ -633,6 +959,9 @@ function AV.ApplyArtLayer(texture, cfg)
     local value = cfg.value
     local ok, base
     local mode = AV.ArtFitModeOf(cfg)
+    -- An animated fill shows one frame: it can't repeat along the bar.
+    local animName, animFps = AV.FillAnimOf(value)
+    if animName and (mode == "REPEAT" or mode == "WRAP") then mode = "FILL" end
 
     if value == nil or value == "" then
         texture:SetColorTexture(1, 1, 1, 0.15) -- nothing picked: translucent white placeholder
@@ -649,15 +978,17 @@ function AV.ApplyArtLayer(texture, cfg)
         -- the picture, so coordinates past 1 repeat it instead of
         -- stretching its last column.
         local nw = AV.ArtNativeSize(cfg)
+        local file = AV.NyxFile(value)
         if mode == "REPEAT" then
-            ok = pcall(texture.SetTexture, texture, value, "REPEAT", "REPEAT")
+            ok = pcall(texture.SetTexture, texture, file, "REPEAT", "REPEAT")
         elseif mode == "WRAP" and nw then
-            ok = pcall(texture.SetTexture, texture, value, "REPEAT", "CLAMP")
+            ok = pcall(texture.SetTexture, texture, file, "REPEAT", "CLAMP")
         else
-            ok = pcall(texture.SetTexture, texture, value)
+            ok = pcall(texture.SetTexture, texture, file)
         end
         if ok then
             base = { 0, 1, 0, 1 }
+            if animName then base = { 0, 1 / AV.FILL_ANIM_COLUMNS, 0, 1 / AV.FILL_ANIM_ROWS } end
         else
             texture:SetColorTexture(1, 0, 0, 0.35) -- the call failed: translucent red
         end
@@ -722,6 +1053,11 @@ function AV.ApplyArtLayer(texture, cfg)
     end
     texture:SetVertexColor(tr, tg, tb, tint[4] or 1)
     texture:SetBlendMode(cfg.blend or "BLEND")
+
+    if ok and animName then
+        AV.fillAnimTextures[texture] = { c = { texture:GetTexCoord() }, fps = animFps, last = 0, still = cfg.still == true or nil }
+        StartFillAnims()
+    end
 
     return ok
 end

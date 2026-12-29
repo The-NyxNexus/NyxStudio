@@ -1,15 +1,15 @@
 -- NyxStudio/Modules/Themes/Tab.lua
--- Last updated: December 6, 2026 11:49pm Pacific
+-- Last updated: December 24, 2026 2:44am Pacific
 --
--- The Themes tab: the list of pieces on the left (with + New, Duplicate
--- and Delete) and an editor for the selected piece on the right, with
--- sub-tabs in the order every tool uses: Source (what the piece shows),
--- Size & Position, Colors, Visibility and Group. Edits go to a draft copy of the piece's
--- settings, written to the piece at once (Tab:WriteLive); Undo changes puts
--- the piece back as it was when chosen, and Save as New Preset keeps every piece as a set under
--- a name. The Group sub-tab is the exception: a group is several pieces
--- moved, layered, copied and deleted as one, and its actions change the
--- saved pieces at once.
+-- The Themes tab: the list of pieces on the left and an editor for the
+-- chosen piece on the right, with three tabs (December 24, 2026): Art (the
+-- picture or 3D model, and its colors), Basics (size, turn, place and
+-- group) and Visibility. Edits go to a draft copy of the piece's settings,
+-- written to the piece at once (Tab:WriteLive): there is no Save and no
+-- Undo. Drag a piece onto a group in the list, or onto another piece, to
+-- group them. Presets... at the foot keeps, loads, imports and exports
+-- every piece as a set. A group is several pieces moved, layered, copied
+-- and deleted as one; its row opens its own settings.
 
 local ADDON_NAME, NS = ...
 local AV = NS.AV
@@ -36,11 +36,9 @@ local CTRL_X = 134            -- where controls start after a row label
 local INNER_W = EDIT_W - 28   -- width of section rules inside a panel
 local NUDGE_RANGE = 1500
 
--- The sub-tabs, in the order every tool uses: what the piece shows first,
--- its own Group last.
-local SUB_TABS = { "Source", "Size & Position", "Colors", "Visibility", "Group" }
-local SUB_TAB_WIDTHS = { 80, 124, 72, 90, 72 }
-Tab.SUB = { source = 1, place = 2, colors = 3, showWhen = 4, group = 5 }
+local SUB_TABS = { "Art", "Basics", "Visibility" }
+local SUB_TAB_WIDTHS = { 52, 66, 84 }
+Tab.SUB = { source = 1, colors = 1, place = 2, group = 2, showWhen = 3 }
 -- The most pieces an imported set may bring.
 Tab.IMPORT_MAX_PIECES = 50
 
@@ -60,7 +58,6 @@ local ratio            -- width / height while "Lock the ratio" is on
 local positionEdited   -- true once the draft's position was changed in the editor
 local listOffset = 0   -- first piece shown in the list
 local currentSubTab = 1
-local groupStep = 5    -- pixels one click of a group nudge button moves
 
 -- Every control that redraws from the draft, refreshed together.
 local controls = {}
@@ -185,7 +182,7 @@ function Tab:TakeSnapshot()
 end
 
 -- Returns true when the draft would load a 3D model by a game file number
--- the piece does not have yet: that waits for Save, which asks first.
+-- the piece does not have yet.
 local function NewFileModel(piece)
     local m = Src().kind == "MODEL" and Src().model
     local saved = piece.config.source and piece.config.source.model or {}
@@ -193,18 +190,23 @@ local function NewFileModel(piece)
 end
 
 -- Writes the draft into the piece at once and redraws it. A 3D model
--- picked by file number waits for Save (the piece keeps its saved model
--- until then).
+-- picked by file number is checked against the game's list first; one that
+-- isn't on it is not used.
 function Tab:WriteLive()
     local piece = SelectedPiece()
     if not piece or not draft then return end
     if positionEdited then
         local target = AV.ResolveAnchorTarget(draft)
-        draft.xFrac, draft.yFrac = AV.DeriveFracOffset(draft.x or 0, draft.y or 0, target:GetWidth(), target:GetHeight())
+        draft.xFrac, draft.yFrac = AV.DeriveFracOffset(draft.x or 0, draft.y or 0, target:GetWidth(), target:GetHeight(), draft)
         positionEdited = false
     end
+    if NewFileModel(piece) then
+        AV.ConfirmFileIDModel(tonumber(Src().model.id), nil, function()
+            draft.source.model = UI.Copy(piece.config.source and piece.config.source.model or T.CreateDefaultModelConfig())
+            T.FillPieceDefaults(draft)
+        end)
+    end
     local cfg = UI.Copy(draft)
-    if NewFileModel(piece) then cfg.source = UI.Copy(piece.config.source) end
     UI.CopyInto(piece.config, cfg)
     piece:ApplyAll()
     T.RegisterTarget(piece)
@@ -265,7 +267,7 @@ local function SaveDraft()
     if not piece or not draft then return end
     if positionEdited then
         local target = AV.ResolveAnchorTarget(draft)
-        draft.xFrac, draft.yFrac = AV.DeriveFracOffset(draft.x or 0, draft.y or 0, target:GetWidth(), target:GetHeight())
+        draft.xFrac, draft.yFrac = AV.DeriveFracOffset(draft.x or 0, draft.y or 0, target:GetWidth(), target:GetHeight(), draft)
     end
     UI.CopyInto(piece.config, draft)
     piece:ApplyAll()
@@ -320,24 +322,6 @@ end
 --------------------------------------------------------------------------
 -- Position changes
 --------------------------------------------------------------------------
-
--- Starts picking an anchor target on screen. The picked frame becomes the
--- draft's target, with no offset.
-function Tab:PickAnchor()
-    if not AV.AnchorPicker or not draft then return end
-    local piece = SelectedPiece()
-    local forID = selectedID
-    AV.AnchorPicker:Show({
-        excludeFrame = piece and piece.frame,
-        onPick = function(frameName)
-            if selectedID ~= forID or not draft then return end
-            draft.anchorFrameName = frameName
-            draft.x, draft.y, draft.xFrac, draft.yFrac = 0, 0, 0, 0
-            positionEdited = true
-            Tab:Changed()
-        end,
-    })
-end
 
 -- Gives the draft the picture's shape when a new picture is picked, or
 -- its crop or turn changes (T.ShapeToPicture), and keeps "keep in step"
@@ -506,6 +490,7 @@ function Tab:RefreshList()
         end
     end
     self.listEmpty:SetShown(#entries == 0)
+    self.dragHint:SetShown(#entries > 1)
     local any = selectedID or selectedGroupID
     if any then self.deleteButton:Enable() else self.deleteButton:Disable() end
     if any then self.duplicateButton:Enable() else self.duplicateButton:Disable() end
@@ -636,12 +621,10 @@ function Tab:SetLoadedSet(name)
     self:SyncUpdateSet()
 end
 
--- Shows Update "name" while a set of the player's is loaded and still
--- saved.
+-- Redraws the Presets... menu: Update "name" is offered while a set of the
+-- player's is loaded and still saved.
 function Tab:SyncUpdateSet()
-    if not self.applyBar then return end
-    local name = self.loadedSet
-    self.applyBar:SetUpdateShown(name ~= nil and AV.UserPresets("themes")[name] ~= nil, name)
+    if self.presetsMenu then self.presetsMenu:Refresh() end
 end
 
 -- Saves every piece (with the editor's edits) over the loaded set.
@@ -727,12 +710,27 @@ function Tab:SetGroup(value)
     self:RefreshAll()
 end
 
--- Moves the selected piece's group by one step left or right (dx) and up
--- or down (dy).
-function Tab:NudgeGroup(dx, dy)
-    local g = SelectedGroup()
-    if not g then return end
-    T.MoveGroup(g.id, dx * groupStep, dy * groupStep)
+-- Drops piece id on a row of the list: { kind, id } from ListEntries, or
+-- nil for the empty part under it. On a group or one of its pieces it joins
+-- the group; on a loose piece the two make a new group; on nothing it
+-- leaves its group.
+function Tab:DropPiece(id, on)
+    local piece = T.PieceManager:GetPiece(id)
+    if not piece or (on and on.kind == "piece" and on.id == id) then return end
+    local gid
+    if on and on.kind == "group" then
+        gid = on.id
+    elseif on then
+        local other = T.PieceManager:GetPiece(on.id)
+        gid = other and other.config.groupID
+        if other and not (gid and T.GroupByID(gid)) then
+            gid = T.NewGroup().id
+            T.SetPieceGroup(other, gid)
+        end
+    end
+    T.SetPieceGroup(piece, gid)
+    local now = SelectedPiece()
+    if now and draft then draft.groupID = now.config.groupID end
     self:RefreshAll()
 end
 
@@ -811,12 +809,32 @@ function Tab:BuildList(page)
     UI.At(UI.Text(list, "Pieces", "GameFontNormal"), list, 10, -10)
 
     self.rows = {}
-    local count = math.floor((listH - 32 - 66) / LIST_STEP)
+    local count = math.floor((listH - 32 - 70) / LIST_STEP)
     for i = 1, count do
         local row = UI.At(UI.ListRow(list, LIST_ROW_W, LIST_ROW_H), list, 8, -32 - (i - 1) * LIST_STEP)
         row:SetScript("OnClick", function(self)
             if self.groupID then Tab:SelectGroup(self.groupID)
             elseif self.pieceID then Tab:Select(self.pieceID) end
+        end)
+        row:RegisterForDrag("LeftButton")
+        row:SetScript("OnDragStart", function(self)
+            if not self.pieceID then return end
+            Tab.dragging = self.pieceID
+            self:SetAlpha(0.5)
+            if type(SetCursor) == "function" then pcall(SetCursor, AV.UI.MOVE_CURSOR) end
+        end)
+        row:SetScript("OnDragStop", function(self)
+            local id = Tab.dragging
+            Tab.dragging = nil
+            self:SetAlpha(1)
+            if type(ResetCursor) == "function" then pcall(ResetCursor) end
+            if not id then return end
+            local on, inside
+            for _, r in ipairs(Tab.rows) do
+                if r:IsShown() and r:IsMouseOver() then on = r.groupID and { kind = "group", id = r.groupID } or { kind = "piece", id = r.pieceID } end
+            end
+            inside = Tab.list:IsMouseOver()
+            if on or inside then Tab:DropPiece(id, on) end
         end)
         self.rows[i] = row
     end
@@ -828,32 +846,29 @@ function Tab:BuildList(page)
 
     self.listEmpty = UI.At(UI.Text(list, "No pieces yet. Click + New to place one.", nil, UI.MUTED, LIST_W - 20), list, 10, -34)
 
-    local new = UI.Button(list, 93, 22, "+ New")
-    new:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 34)
+    local new = UI.Button(list, 72, 20, "+ New", true)
+    new:SetPoint("TOPRIGHT", list, "TOPRIGHT", -8, -7)
     new:SetScript("OnClick", function() Tab:NewPiece() end)
     self.newButton = new
     local dup = UI.Button(list, 93, 22, "Duplicate")
-    dup:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -8, 34)
+    dup:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 8)
     dup:SetScript("OnClick", function()
         if selectedGroupID then Tab:DuplicateGroup() else Tab:DuplicatePiece() end
     end)
-    UI.Tooltip(dup, "Duplicate", "Makes a copy of the selected piece as it was last saved: the same art, size, appearance, layer and group, a little down and to the right. With a group's row chosen, copies the whole group.")
+    UI.Tooltip(dup, "Duplicate", "Copies the selected piece, a little down and to the right. With a group's row chosen, copies the whole group.")
     self.duplicateButton = dup
     local del = UI.Button(list, 93, 22, "Delete")
-    del:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 8)
+    del:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -8, 8)
     del:SetScript("OnClick", function()
         if selectedGroupID then Tab:AskDeleteGroup() else Tab:AskDelete() end
     end)
     self.deleteButton = del
-    local delAll = UI.Button(list, 93, 22, "Delete all")
-    delAll:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -8, 8)
-    delAll:SetScript("OnClick", function() Tab:AskDeleteAll() end)
-    UI.Tooltip(delAll, "Delete all", "Deletes every piece, after asking. This can't be undone.")
-    self.deleteAllButton = delAll
+    self.dragHint = UI.Text(list, "Drag a piece onto another to group them.", nil, UI.MUTED, LIST_W - 20)
+    self.dragHint:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 10, 38)
 end
 
 --------------------------------------------------------------------------
--- Building: Source sub-tab
+-- Building: the Art tab
 --------------------------------------------------------------------------
 
 -- The two types of piece. A texture file and an atlas are both
@@ -864,16 +879,31 @@ local KIND_CHOICES = {
 }
 
 
--- Builds the flat art part of the Source sub-tab: the shared art
--- designer (AV.UI.ArtDesigner, Shared/ArtDesigner.lua) on the piece's
--- shape. The piece keeps its own width and height, so there is no Fit
--- choice. A pasted path, file number or atlas name is told apart by
+-- Builds the flat art part of the Art tab: the picture (an art row, picked
+-- in the gallery window) and its colors on the left, and the piece itself,
+-- big, on the right. The piece keeps its own width and height, so there is
+-- no Fit choice. A pasted path, file number or atlas name is told apart by
 -- T.DetectArtKind.
+local ART_LW = 100
+local ART_W = 400
 function Tab:BuildSource2D(p)
     local f = CreateFrame("Frame", nil, p)
     f:SetAllPoints(p)
-    w.src2D = f
-    self.artDesigner = AV.UI.ArtDesigner(f, {
+    w.src2D, w.look2D = f, f
+    UI.At(UI.Text(f, "Picture", nil, UI.LABEL), f, 14, -56)
+    self.artDesigner = AV.UI.ArtRow(f, {
+        rowX = 14 + ART_LW, rowY = -48, rowW = ART_W - ART_LW, title = "Picture", noClear = true,
+        nyx = true, nyxBacks = true,
+        forWhat = function() return D().name end,
+        hold = function()
+            local id, was = selectedID, draft and UI.Copy(draft)
+            return function()
+                if not (was and draft and selectedID == id) then return end
+                UI.CopyInto(draft, was)
+                Tab:Changed()
+                Tab.artDesigner:Load()
+            end
+        end,
         get = function() return T.SourceArt(Src()) end,
         set = function(a)
             if not a then return end
@@ -887,17 +917,36 @@ function Tab:BuildSource2D(p)
             local d = D()
             return { name = d.name or "piece", width = d.width, height = d.height, noFit = true }
         end,
-        x = 14, y = -46, w = INNER_W, h = PANEL_H - 46 - 12,
-        columns = 4, rows = 2,
         kindRow = false, canRemove = false,
         detectKind = function(value) return T.DetectArtKind(value) end,
         setBlend = function(b) D().blendMode = b end,
-        note = "Rotation is on Size & Position; tint and blend on Colors. Art made for Add blend starts in Add.",
+        note = "Art made for Add blend starts in Add.",
     })
+    self:BuildLook(f)
+    -- The piece as it is, as big as it fits.
+    local bx = 14 + ART_W + 20
+    local box = UI.At(UI.Panel(f, EDIT_W - bx - 14, PANEL_H - 28), f, bx, -14)
+    local host = CreateFrame("Frame", nil, box)
+    host:SetAllPoints(box)
+    pcall(host.SetClipsChildren, host, true)
+    w.big = host:CreateTexture(nil, "ARTWORK")
+    w.big:SetPoint("CENTER", host, "CENTER", 0, 0)
+    w.bigBox = box
 end
 
--- The hint of the model's Visibility slider, and how far down the model's
--- check boxes sit.
+-- Draws the big picture of a flat piece.
+function Tab:DrawBig()
+    local d = D()
+    local art = T.SourceArt(d.source or {})
+    local has = type(art) == "table" and art.value ~= nil and art.value ~= ""
+    w.big:SetShown(has)
+    if not has then return end
+    local pw, ph = d.width or 64, d.height or 64
+    local k = math.min((w.bigBox:GetWidth() - 40) / math.max(1, pw), (w.bigBox:GetHeight() - 40) / math.max(1, ph))
+    w.big:SetSize(math.max(1, pw * k), math.max(1, ph * k))
+    T.PaintPiece(w.big, d)
+end
+
 -- The model designer's preview box and the column to its right.
 local MODEL_BOX_W, MODEL_BOX_H = 250, 190
 local MODEL_RX = 14 + MODEL_BOX_W + 12
@@ -905,7 +954,7 @@ local MODEL_RW = EDIT_W - MODEL_RX - 12
 local MODEL_Y = -46
 local MODEL_VIEW_H = PANEL_H + MODEL_Y - 58 - 12
 
--- Builds the 3D model part of the Source sub-tab: the shared model
+-- Builds the 3D model part of the Art tab: the shared model
 -- designer (AV.UI.ModelDesigner, Shared/ModelDesigner.lua) in piece mode.
 -- The piece is the model's whole scene, so the preview has the piece's
 -- shape: a drag turns and tilts the model, a right-drag (or a drag with
@@ -949,7 +998,7 @@ function Tab:BuildSource(p)
 end
 
 --------------------------------------------------------------------------
--- Building: Size & Position sub-tab
+-- Building: the Basics tab
 -- The size, and for flat art its turn and flips, on the left; where the
 -- piece sits, its Layer and its Order among the other pieces on the
 -- right, on the shared Position panel (Shared/Panels.lua). Everything
@@ -984,14 +1033,14 @@ function Tab:BuildPlace(p)
         local d = D()
         if on and (d.height or 0) > 0 then ratio = (d.width or 1) / d.height else ratio = nil end
     end), p, CTRL_X, -92))
-    w.matchSize = C(UI.At(UI.Check(p, "Size with what it's attached to", function()
+    w.matchSize = C(UI.At(UI.Check(p, "Size with what it's snapped to", function()
         local d = D()
         return d.matchWidth ~= nil or d.matchHeight ~= nil
     end, function(on) Tab:SetMatchSize(on) end), p, CTRL_X, -116))
-    UI.Tooltip(w.matchSize, "Size with what it's attached to",
+    UI.Tooltip(w.matchSize, "Size with what it's snapped to",
         "Keeps the piece the same share of its target's size, so a ring on the minimap fits a bigger or smaller minimap too. Width and height then follow the target.")
 
-    -- Turn and flip (flat art only; a 3D model is turned on Source).
+    -- Turn and flip (flat art only; a 3D model is turned on Art).
     local turn = CreateFrame("Frame", nil, p)
     turn:SetAllPoints(p)
     w.turn2D = turn
@@ -1009,7 +1058,7 @@ function Tab:BuildPlace(p)
         D().flipV = on and true or false
         Tab:Changed()
     end), turn, CTRL_X, -228))
-    w.turn3D = UI.At(UI.Text(p, "A 3D model is sized, turned and tilted on the Source tab.", nil, UI.MUTED, COL_LW - LW), p, CTRL_X, -156)
+    w.turn3D = UI.At(UI.Text(p, "A 3D model is turned and tilted on the Art tab.", nil, UI.MUTED, COL_LW - LW), p, CTRL_X, -156)
 
     w.place = C(AV.BuildSizePosition(p, COL_RX, -12, {
         getCfg = D, width = COL_RW, labelW = LW, sliderW = 150, noun = "piece",
@@ -1029,9 +1078,11 @@ function Tab:BuildPlace(p)
         },
     }))
     local pp = w.place
-    w.pick, w.toScreen, w.reset = pp.pick, pp.attachTo, pp.reset
-    w.pointGrid, w.targetGrid, w.nudgeX, w.nudgeY = pp.point, pp.targetPoint, pp.nudgeX, pp.nudgeY
-    w.target, w.targetPointLabel, w.sentence, w.lostWarning, w.strata = pp.target, pp.targetPointLabel, pp.sentence, pp.lostWarning, pp.layer
+    w.reset, w.unsnap, w.nudgeX, w.nudgeY = pp.reset, pp.unsnap, pp.nudgeX, pp.nudgeY
+    w.target, w.lostWarning, w.strata = pp.target, pp.lostWarning, pp.layer
+    -- The group: the same as dragging it onto one in the list.
+    UI.Section(p, "Group", COL_LX, -270, COL_LW)
+    self:BuildGroup(p)
     -- Wide enough for "Behind the game's interface" in full.
     w.strata:SetWidth(240)
 end
@@ -1055,10 +1106,10 @@ function Tab:BuildOrder(st)
         function(n, lo) return lo and math.min(n, lo - 1) or 0 end,
     }
     local tips = {
-        "Puts this piece in front of every other piece on the same layer.",
+        "Puts this piece in front of every other piece at the same depth.",
         "Moves this piece one step forward.",
         "Moves this piece one step back.",
-        "Puts this piece behind every other piece on the same layer.",
+        "Puts this piece behind every other piece at the same depth.",
     }
     local box = CreateFrame("Frame", nil, st)
     box:SetSize(2 * 120 + 4, 48)
@@ -1070,13 +1121,12 @@ function Tab:BuildOrder(st)
         btn:SetPoint("TOPLEFT", box, "TOPLEFT", ((i - 1) % 2) * 124, -math.floor((i - 1) / 2) * 26)
         w.orderButtons[i] = btn
     end
-    st:Row("Order", box, { h = 52, tip = nil })
+    st:Row("Order", box, { h = 52 })
     w.orderNote = st:Note("", { lines = 1 }).fs
-    st:Note("Layer is the broad choice: behind, among or above the game's own interface. Order decides which of your pieces is in front when two on the same layer overlap.", { lines = 3 })
 end
 
 --------------------------------------------------------------------------
--- Building: Colors sub-tab
+-- Building: colors, on the Art tab
 --------------------------------------------------------------------------
 
 local BLEND_CHOICES = {
@@ -1085,51 +1135,44 @@ local BLEND_CHOICES = {
     { value = "MOD", text = T.BlendModeNames.MOD },
 }
 
-function Tab:BuildLook(p)
-    local f = CreateFrame("Frame", nil, p)
-    f:SetAllPoints(p)
-    w.look2D = f
-    UI.Section(f, "Colors", 14, -12, INNER_W)
+function Tab:BuildLook(f)
+    local x, LW, cw = 14, ART_LW, ART_W
+    UI.Section(f, "Colors", x, -92, cw)
     w.tint = C(UI.Swatch(f, function()
         local c = D().color or { 1, 1, 1, 1 }
-        return c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1, c.class
-    end, function(r, g, b, a, cls)
-        D().color = NS.ClassColorTable(r, g, b, a, cls)
-        Tab:Changed()
-    end, true))
-    UI.Row(f, -38, "Tint", w.tint)
-    w.greyscale = C(UI.Check(f, "Greyscale", function() return D().greyscale == true end, function(on)
-        D().greyscale = on and true or nil
+        return c[1] or 1, c[2] or 1, c[3] or 1, 1, c.class
+    end, function(r, g, b, _, cls)
+        local was = D().color or {}
+        D().color = NS.ClassColorTable(r, g, b, was[4] or 1, cls)
         Tab:Changed()
     end))
-    w.greyscale:SetPoint("LEFT", w.tint, "RIGHT", 24, 0)
-    UI.Tooltip(w.greyscale, "Greyscale", "Turns the art grey first, so the Tint colors it evenly in any color you pick. Off: the tint mixes with the art's own colors.")
+    UI.Row(f, -118, "Tint", w.tint, x, LW)
+    UI.Tooltip(w.tint.swatch or w.tint, "Tint", "Colors the art; white leaves it as it is.")
+    w.greyscale = C(UI.At(UI.Check(f, "Greyscale first", function() return D().greyscale == true end, function(on)
+        D().greyscale = on and true or nil
+        Tab:Changed()
+    end), f, x + LW, -146))
+    UI.Tooltip(w.greyscale, "Greyscale first", "Turns the art gray, so the tint colors it evenly in any color you pick.")
     w.blend = C(UI.Segment(f, BLEND_CHOICES, function() return D().blendMode or "BLEND" end, function(v)
         D().blendMode = v
         if Tab.artDesigner then Tab.artDesigner:BlendChosen() end
         Tab:Changed()
     end, 90))
-    UI.Row(f, -66, "Blend", w.blend)
-    w.opacity = C(UI.Slider(f, 220, 0, 100, 1, function() return math.floor((D().alpha or 1) * 100 + 0.5) end, function(v)
-        D().alpha = v / 100
+    UI.Row(f, -172, "Blend", w.blend, x, LW)
+    for i, tip in ipairs({ "As it is.", "Brightens what is behind it: glows and light.", "Darkens what is behind it: shadows." }) do
+        UI.Tooltip(w.blend.buttons[i], BLEND_CHOICES[i].text, tip)
+    end
+    -- One opacity: an older piece's tint could carry a second one.
+    w.opacity = C(UI.Slider(f, 200, 0, 100, 1, function()
+        local d = D()
+        return math.floor((d.alpha or 1) * (d.color and d.color[4] or 1) * 100 + 0.5)
+    end, function(v)
+        local d = D()
+        d.alpha = v / 100
+        if d.color then d.color[4] = 1 end
         Tab:Changed()
     end, function(v) return math.floor(v + 0.5) .. "%" end))
-    UI.Row(f, -94, "Opacity", w.opacity)
-    UI.At(UI.Text(f, "Tint colors the art; white leaves it as it is. Tick Greyscale to tint colorful art to any color. Add brightens, which suits glows and light. Multiply darkens.", nil, UI.MUTED, EDIT_W - 14 - CTRL_X), f, CTRL_X, -124)
-
-    local m = CreateFrame("Frame", nil, p)
-    m:SetAllPoints(p)
-    w.look3D = m
-    UI.Section(m, "Colors", 14, -12, INNER_W)
-    -- The model's opacity: the same setting as Opacity in the model's
-    -- Adjust window on Source.
-    w.modelOpacity = C(UI.Slider(m, 220, 0, 100, 1, function() return math.floor((Model().alpha or 1) * 100 + 0.5) end, function(v)
-        Model().alpha = math.max(0, math.min(1, v / 100))
-        Tab:Changed()
-    end, function(v) return math.floor(v + 0.5) .. "%" end))
-    UI.Row(m, -38, "Opacity", w.modelOpacity)
-    UI.Tooltip(w.modelOpacity, "Opacity", "Lower makes the model more see-through. The same setting as Opacity in the model's Adjust window on Source.")
-    UI.At(UI.Text(m, "Tint, Greyscale and Blend are for flat art; a 3D model keeps its own colors.", nil, UI.MUTED, EDIT_W - 14 - CTRL_X), m, CTRL_X, -68)
+    UI.Row(f, -200, "Opacity", w.opacity, x, LW)
 end
 
 -- Returns the lowest and highest order (frame level) among the other
@@ -1157,9 +1200,9 @@ function Tab:SyncOrder()
     if not w.orderNote then return end
     local lo, hi, count, behind = self:OtherLevels()
     if not count or count == 0 then
-        w.orderNote:SetText("No other piece is on this layer.")
+        w.orderNote:SetText("No other piece is at this depth.")
     else
-        w.orderNote:SetText(("In front of %d of the %d other %s on this layer."):format(behind, count, count == 1 and "piece" or "pieces"))
+        w.orderNote:SetText(("In front of %d of the %d other %s at this depth."):format(behind, count, count == 1 and "piece" or "pieces"))
     end
     local _, d = self:GetSelection()
     local level = d and d.frameLevel or 0
@@ -1168,14 +1211,8 @@ function Tab:SyncOrder()
 end
 
 --------------------------------------------------------------------------
--- Building: Group sub-tab
+-- Building: groups
 --------------------------------------------------------------------------
-
-local NUDGE_STEPS = {
-    { value = 1, text = "1 px" },
-    { value = 5, text = "5 px" },
-    { value = 20, text = "20 px" },
-}
 
 -- Visibility sub-tab: the shared Visibility panel (specs, hero talents,
 -- combat, mounted, group, instance, housing), and showing only while what
@@ -1183,7 +1220,7 @@ local NUDGE_STEPS = {
 function Tab:BuildShowWhen(p)
     w.showWhen = C(AV.BuildShowWhen(p, 14, -14, { getCfg = D, changed = function() Tab:Changed() end, width = INNER_W, noun = "piece" }))
     w.loadOn = w.showWhen
-    w.hideWithTarget = C(UI.At(UI.Check(p, "Show only while what it's attached to is showing", function()
+    w.hideWithTarget = C(UI.At(UI.Check(p, "Show only while what it's snapped to is showing", function()
         return D().hideWithTarget == true
     end, function(on)
         D().hideWithTarget = on and true or false
@@ -1192,14 +1229,14 @@ function Tab:BuildShowWhen(p)
     -- It sits under the panel, which is taller with more specs.
     w.hideWithTarget:ClearAllPoints()
     w.hideWithTarget:SetPoint("TOPLEFT", w.showWhen, "BOTTOMLEFT", 120, -8)
-    UI.Tooltip(w.hideWithTarget, "Show only while what it's attached to is showing",
-        "On: a piece on the target frame shows while you have a target and hides when you don't. Off: the piece stays visible either way. A piece on the screen is not affected.")
+    UI.Tooltip(w.hideWithTarget, "Show only while what it's snapped to is showing",
+        "On: a piece snapped to the target frame shows while you have a target and hides when you don't. Off: the piece stays visible either way. A piece that isn't snapped to anything is not affected.")
     local note = UI.Text(p, "Pieces are saved per character, so each character keeps its own.", nil, UI.MUTED, EDIT_W - 28)
     note:SetPoint("TOPLEFT", w.showWhen, "BOTTOMLEFT", 0, -40)
 end
 
 function Tab:BuildGroup(p)
-    UI.Section(p, "Group", 14, -12, INNER_W)
+    local LW = CTRL_X - 14
     -- "In group" menu: no group, each group, or a new one.
     local function groupChoices()
         local list = { { value = 0, text = "No group" } }
@@ -1213,22 +1250,19 @@ function Tab:BuildGroup(p)
     end, function(v)
         if v ~= "NEW" then Tab:SetGroup(v); return end
         AV.UI.NamePrompt:Open({ title = "New group", text = "Group " .. tostring((T.db and T.db.nextGroupID) or 1),
-            note = "The piece goes in the new group. Put other pieces in it from their own Group sub-tab.",
+            note = "The piece goes in the new group. Drag other pieces onto it in the list.",
             onSave = function(name)
                 local g = T.NewGroup(name)
                 Tab:SetGroup(g.id)
             end })
     end))
-    UI.Row(p, -38, "In group", w.group)
-    UI.Tooltip(w.group, "In group", "Pieces in the same group move as one and show together in the list. Pick New group..., then put the other pieces in it from their own Group sub-tab. Changes take effect at once.")
-    w.groupHint = UI.At(UI.Text(p, "This piece is in no group. A group is several pieces you move, show, copy or delete as one, such as a frame and its glow. Choose New group... above, then choose each other piece and put it in the same group.", nil, UI.MUTED, EDIT_W - 14 - CTRL_X), p, CTRL_X, -70)
-    w.groupMembers = UI.At(UI.Text(p, "", nil, UI.MUTED, EDIT_W - 14 - CTRL_X), p, CTRL_X, -70)
-    w.groupOpen = UI.At(UI.Button(p, 150, 22, "Group settings..."), p, CTRL_X, -100)
+    UI.Row(p, -296, "In group", w.group, COL_LX, LW)
+    UI.Tooltip(w.group, "In group", "Pieces in a group move, show and copy as one, such as a frame and its glow. You can also drag a piece onto a group in the list.")
+    w.groupOpen = UI.At(UI.Button(p, 150, 22, "Group settings..."), p, CTRL_X, -324)
     w.groupOpen:SetScript("OnClick", function()
         local g = SelectedGroup()
         if g then Tab:SelectGroup(g.id) end
     end)
-    UI.Tooltip(w.groupOpen, "Group settings", "Opens the group's own settings: its name, Shown, moving and layering as one, and the whole-group actions. Clicking the group's row in the list does the same.")
 end
 
 -- Builds the group settings, shown in place of the piece editor when a
@@ -1273,23 +1307,14 @@ function Tab:BuildGroupEditor(page)
         if g then g.moveTogether = on and true or false end
     end), b, CTRL_X, -172))
     UI.Tooltip(w.groupDrag, "Dragging one piece moves the whole group", "With Move mode on, drag any piece of the group and the others follow when you let go. Turn off to place one piece by itself.")
-    w.groupNudge = {}
-    local nudges = { { "Left", -1, 0 }, { "Right", 1, 0 }, { "Up", 0, 1 }, { "Down", 0, -1 } }
-    for i, n in ipairs(nudges) do
-        local btn = UI.Button(b, 58, 22, n[1])
-        btn:SetScript("OnClick", function() Tab:NudgeGroup(n[2], n[3]) end)
-        w.groupNudge[i] = btn
-        if i == 1 then
-            UI.Row(b, -200, "Nudge group", btn)
-        else
-            btn:SetPoint("LEFT", w.groupNudge[i - 1], "RIGHT", 4, 0)
-        end
-    end
-    w.groupStep = GC(UI.Dropdown(b, 70, NUDGE_STEPS, function() return groupStep end, function(v) groupStep = v end))
-    w.groupStep:SetPoint("LEFT", w.groupNudge[4], "RIGHT", 10, 1)
-    UI.Tooltip(w.groupStep, "Step", "How far one click of Left, Right, Up or Down moves the group.")
+    w.groupPlace = UI.At(UI.Button(b, 170, 24, "Place it on screen", true), b, CTRL_X, -200)
+    w.groupPlace:SetScript("OnClick", function()
+        local g = SelectedGroup()
+        if g then AV.PlaceOnScreen(function() return T.GroupBox and T.GroupBox(g.id) end) end
+    end)
+    UI.Tooltip(w.groupPlace, "Place it on screen", "Puts this window aside and opens Move Mode with the group selected: drag it, or pull its edges. Done brings the window back.")
 
-    UI.Section(b, "Layer as one", 14, -238, INNER_W)
+    UI.Section(b, "Front to back", 14, -238, INNER_W)
     w.groupStrata = GC(UI.Dropdown(b, 220, AV.LAYER_CHOICES, function()
         local g = SelectedGroup()
         local strata = g and T.GroupStrata(g.id)
@@ -1333,7 +1358,6 @@ function Tab:BuildGroupEditor(page)
     w.groupDelete:SetPoint("LEFT", w.groupUngroup, "RIGHT", 8, 0)
     w.groupDelete:SetScript("OnClick", function() Tab:AskDeleteGroup() end)
     UI.Tooltip(w.groupDelete, "Delete group", "Deletes the group and every piece in it. Asks first.")
-    UI.At(UI.Text(b, "Everything here changes the saved pieces at once, and Undo changes does not undo it.", nil, UI.MUTED, INNER_W), b, 14, -418)
 end
 
 -- Redraws the group settings from the chosen group.
@@ -1346,7 +1370,7 @@ function Tab:RefreshGroupEditor()
     local text = table.concat(names, ", ")
     if #text > 150 then text = text:sub(1, 147) .. "..." end
     w.groupPieces:SetText(text)
-    w.groupMixed:SetText(T.GroupStrata(g.id) and "" or "The pieces are on different layers.")
+    w.groupMixed:SetText(T.GroupStrata(g.id) and "" or "The pieces are at different depths.")
     local lo, hi = T.GroupLevelRange(g.id)
     w.groupLevels:SetText((lo and lo == 0) and "A piece is as far back as it goes." or "")
     if lo and lo > 0 then w.groupBack:Enable() else w.groupBack:Disable() end
@@ -1377,7 +1401,7 @@ function Tab:BuildEditor(page)
     UI.Tooltip(w.shown, "Shown", "Turn off to hide the piece without deleting it. A hidden piece still shows while you move it.")
 
     self.panels = {}
-    local builders = { self.BuildSource, self.BuildPlace, self.BuildLook, self.BuildShowWhen, self.BuildGroup }
+    local builders = { self.BuildSource, self.BuildPlace, self.BuildShowWhen }
     for i, build in ipairs(builders) do
         local p = UI.At(UI.Panel(ed, EDIT_W, PANEL_H), ed, 0, PANEL_Y)
         p:Hide()
@@ -1392,26 +1416,14 @@ function Tab:BuildEditor(page)
     end, SUB_TAB_WIDTHS), ed, 0, -64)
     self.subTabs:Select(currentSubTab)
 
-    self.applyBar = UI.ApplyBar(ed, EDIT_W, "Changes show at once; Save keeps a model picked by number.",
-        function() Tab:Apply() end, function() Tab:Revert() end, function()
-            AV.AskSaveUserPreset("themes", function() return Tab:SnapshotSet() end, "set of pieces (with your edits)",
-                function(saved) if saved then Tab:SetLoadedSet(saved) end end)
-        end, function() Tab:UpdateLoadedSet() end)
-    -- Changes apply at once; Save stays, for a 3D model picked by its game
-    -- file number, which is confirmed first.
-    self.applyBar:SetInstant(true)
-    UI.Tooltip(self.applyBar.apply, "Save", "Changes already show at once. Save also asks about, then loads, a 3D model you picked by its game file number, and makes this the point Undo changes goes back to.")
-    UI.Tooltip(self.applyBar.revert, "Undo changes", "Puts the piece back as it was when you chose it in the list.")
-    UI.Tooltip(self.applyBar.saveAs, "Save as New Preset", "Keeps every piece as one set, with the edits in the editor, under a name you choose. Load a preset... puts the set back on any character. It does not change your pieces.")
-    self.applyBar:SetPoint("BOTTOMLEFT", ed, "BOTTOMLEFT", 0, 0)
-    UI.Tooltip(self.applyBar.update, "Update preset", "Saves every piece (with the edits in the editor) over the set of yours you loaded or saved last, instead of making a second copy.")
+    self.saveNote = UI.At(UI.Text(ed, "Changes save as you go.", nil, UI.MUTED), ed, 0, -(PAGE_H - 18))
 
     -- Shown when no piece is selected.
     local empty = UI.At(UI.Panel(page, EDIT_W, PAGE_H - 34), page, EDIT_X, -34)
     self.emptyPanel = empty
     UI.Section(empty, "No piece selected", 14, -12, INNER_W)
     UI.At(UI.Text(empty, "A piece is one picture or 3D model you place on screen: a class crest by your player frame, a glow behind your action bars, a banner over the minimap.", nil, nil, EDIT_W - 28), empty, 14, -40)
-    UI.At(UI.Text(empty, "Click + New to add one, or pick a piece on the left to edit it.", nil, UI.MUTED, EDIT_W - 28), empty, 14, -84)
+    UI.At(UI.Text(empty, "Click + New to add one.", nil, UI.MUTED, EDIT_W - 28), empty, 14, -84)
     local newBtn = UI.At(UI.Button(empty, 140, 22, "+ New piece"), empty, 14, -108)
     newBtn:SetScript("OnClick", function() Tab:NewPiece() end)
 end
@@ -1429,26 +1441,12 @@ function Tab:UpdateDetails()
 
     w.src2D:SetShown(not isModel)
     w.src3D:SetShown(isModel)
-    w.look2D:SetShown(not isModel)
-    w.look3D:SetShown(isModel)
-
     w.turn2D:SetShown(not isModel)
     w.turn3D:SetShown(isModel)
 
-    -- Group sub-tab.
-    local g = SelectedGroup()
-    w.groupHint:SetShown(g == nil)
-    w.groupMembers:SetShown(g ~= nil)
-    w.groupOpen:SetShown(g ~= nil)
-    if g then
-        local names = {}
-        for _, piece in ipairs(T.GroupPieces(g.id)) do names[#names + 1] = piece.config.name or ("Piece " .. piece.id) end
-        local text = "In " .. g.name .. " with: " .. table.concat(names, ", ")
-        if #text > 150 then text = text:sub(1, 147) .. "..." end
-        w.groupMembers:SetText(text)
-    end
+    w.groupOpen:SetShown(SelectedGroup() ~= nil)
 
-    if isModel then self.md:Sync() else self.artDesigner:Sync() end
+    if isModel then self.md:Sync() else self.artDesigner:Sync(); self:DrawBig() end
 end
 
 -- Redraws the editor from the draft, or shows the empty state.
@@ -1485,19 +1483,19 @@ end
 -- Engine callbacks
 --------------------------------------------------------------------------
 
--- A piece was dragged: the draft takes its new position, keeping every
--- other unsaved edit. The draft can be attached to another frame than the
--- saved piece (a target picked and not saved yet), so its offset is
--- measured against its own target.
+-- A piece was dragged: the draft takes its new position and what it is
+-- attached to, keeping every other unsaved edit.
 function T.OnPieceMoved(piece)
     if piece.id == selectedID and draft then
+        -- A drag decides what the piece is attached to (it snaps to what it
+        -- is dropped against, or lets go: Shared/Snap.lua), so the draft
+        -- takes the piece's attachment and place as they are now.
         local cfg = piece.config
-        if (draft.anchorFrameName or "") == (cfg.anchorFrameName or "") then
-            draft.point, draft.relativePoint = cfg.point, cfg.relativePoint
-            draft.x, draft.y, draft.xFrac, draft.yFrac = cfg.x, cfg.y, cfg.xFrac, cfg.yFrac
-        else
-            AV.SaveDraggedOffset(piece.frame, draft)
-        end
+        draft.anchorFrameName, draft.snapped = cfg.anchorFrameName, cfg.snapped
+        draft.point, draft.relativePoint = cfg.point, cfg.relativePoint
+        draft.x, draft.y, draft.xFrac, draft.yFrac = cfg.x, cfg.y, cfg.xFrac, cfg.yFrac
+        draft.width, draft.height = cfg.width, cfg.height
+        draft.matchWidth, draft.matchHeight = cfg.matchWidth, cfg.matchHeight
         positionEdited = false
     end
     if Tab.page and Tab.page:IsShown() then Tab:RefreshAll() end
@@ -1513,7 +1511,6 @@ function T.OnPieceChanged(piece, what)
     local selected = SelectedPiece()
     if what == "group" and selected and draft then
         draft.strata, draft.frameLevel = selected.config.strata, selected.config.frameLevel
-        -- Group actions are not undone by Undo changes.
         Tab:TakeSnapshot()
     end
     if Tab.page then Tab:RefreshAll() end
@@ -1542,18 +1539,13 @@ end
 function Tab:Build(page)
     self.page = page
     local heading = UI.Heading(page, "Themes", "Art and 3D models placed anywhere on screen.")
-    self.appliesTo = AV.UI.AppliesTo(page, heading, function() return "this character" end)
-    self.appliesTo.limit = function() return Tab.presetButtons and Tab.presetButtons.dev end
-    -- "Load a preset..." (a whole set of pieces) at the top right, and the
-    -- developer save button (developer mode only) left of it. A set saves
-    -- the saved pieces, not unapplied edits.
+    self.appliesTo = AV.UI.AppliesTo(page, heading, function() return AV.MyLabel() end)
     self.presetButtons = AV.UI.PresetButtons(page, {
         tool = "themes", askCategory = true,
         devNote = "Saves the pieces as they are now. Using a built-in set's name makes this your edit of that set.",
         onLoad = function(p) Tab:AskLoadSet(p) end,
         snapshot = function() return Tab:SnapshotSet(true) end,
     })
-    self.presetButtons.load:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, -2)
     -- Import... and Export... (Shared/ImportExport.lua): every piece, as a
     -- set, in a text string.
     -- Only while Shared/ImportExport.lua is loaded.
@@ -1582,11 +1574,19 @@ function Tab:Build(page)
             importTip = "Paste a Themes string someone shared. Its pieces replace yours, after asking.",
             exportTip = "Makes a text string of every piece, to share or keep.",
         })
-        AV.UI.PlaceImportExport(self.io, self.presetButtons, page)
-        self.presetButtons.dev:SetPoint("RIGHT", self.io.import, "LEFT", -8, 0)
-    else
-        self.presetButtons.dev:SetPoint("RIGHT", self.presetButtons.load, "LEFT", -8, 0)
     end
+    -- Presets... at the foot: every piece as one set.
+    self.presetsMenu = AV.UI.PresetsMenu(page, {
+        buttons = self.presetButtons, io = self.io,
+        saveAs = function()
+            AV.AskSaveUserPreset("themes", function() return Tab:SnapshotSet() end, "set of pieces",
+                function(saved) if saved then Tab:SetLoadedSet(saved) end end)
+        end,
+        update = function() Tab:UpdateLoadedSet() end,
+        loaded = function() local n = Tab.loadedSet; return n and AV.UserPresets("themes")[n] ~= nil and n or nil end,
+        extra = { { value = "CLEAR", text = "Delete every piece...", fn = function() Tab:AskDeleteAll() end } },
+    })
+    self.presetsMenu:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", 0, 2)
     self:BuildList(page)
     self:BuildEditor(page)
     self:BuildGroupEditor(page)
@@ -1606,11 +1606,10 @@ function Tab:OnShow()
     end
 end
 
--- Runs when the tab is left: closes an open menu and any pick in
--- progress.
+-- Runs when the tab is left: closes an open menu.
 function Tab:OnHide()
     UI.CloseMenu()
-    if AV.AnchorPicker and AV.AnchorPicker:IsPicking() then AV.AnchorPicker:Cancel() end
+    AV.ArtWindow:Close(true)
 end
 
 NS:RegisterTab("themes", {

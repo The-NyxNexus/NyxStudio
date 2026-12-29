@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/LookPresets.lua
--- Last updated: December 5, 2026 9:21am Pacific
+-- Last updated: December 28, 2026 8:12pm Pacific
 --
 -- Look presets for the Cast Bar, Resource Bars and Themes tabs: which
 -- settings make up a tool's look (AV.LOOK_FIELDS, the one place they are
@@ -27,21 +27,21 @@ local AV = NS.AV
 AV.LOOK_FIELDS = {
     castbar = {
         "width", "height", "orientation", "growth",
-        "showIcon", "iconShape", "showRing", "ringArt", "ringGlow", "glowMatch", "glowColor", "iconPosition", "ringColor",
-        "showBorder", "borderSize", "borderColor",
-        "showSpellName", "showTime", "showEmpowerStages", "channelCenterMode", "stageColorsOn", "stageColor1", "stageColor2", "stageColor3", "stageColor4", "showStageNumber", "stageColorMode", "stageArt1", "stageArt2", "stageArt3", "stageArt4",
+        "showIcon", "iconShape", "showRing", "ringArt", "ringGlow", "glowMatch", "glowColor", "iconPosition", "castIconSize", "ringColor", "ringMatch",
+        "showBorder", "borderSize", "borderColor", "borderMatch",
+        "showSpellName", "showTime", "showEmpowerStages", "channelCenterMode", "channelFill", "stageColorsOn", "stageColor1", "stageColor2", "stageColor3", "stageColor4", "showStageNumber", "stageColorMode", "stageArt1", "stageArt2", "stageArt3", "stageArt4",
         "sparkEnabled", "sparkShowMode", "sparkSize", "sparkColor", "spark2Size", "spark2Color",
         "showLag", "lagColor", "lagPlacement", "lagSide",
         "fillColor", "fillColor2", "fillBlend", "notInterruptibleColor", "failColor", "bgColor",
         "shakeOnInterrupt", "shakeStrength",
-        "model", "artLayer", "fillGradientDir", "fillArt", "fillArtFill", "fillOpacity", "edgeStyle", "edgeSize", "edgeColor", "edgeMatch", "backing",
+        "model", "artLayer", "fillGradientDir", "fillArt", "fillArtFill", "fillOpacity", "edgeStyle", "edgeSize", "edgeColor", "edgeMatch", "edgeMatchBar", "backing", "animShapeFree",
     },
     resources = {
         "width", "height", "orientation", "growth", "forceSmooth", "showText",
-        "fillColor", "fillColor2", "fillBlend", "fillOpacity", "bgColor",
+        "fillColor", "fillColor2", "fillBlend", "fillOpacity", "bgColor", "motion", "liquid",
         "sparkEnabled", "sparkShowMode", "sparkSize",
         "model", "artLayer", "fillGradientDir", "artLayerFill", "artBackdrop", "pipArt", "badge",
-        "edgeStyle", "edgeSize", "edgeColor", "edgeMatch", "backing",
+        "edgeStyle", "edgeSize", "edgeColor", "edgeMatch", "edgeMatchBar", "backing", "animShapeFree", "boost",
     },
     themes = {
         "name", "width", "height", "rotation", "alpha", "color", "blendMode",
@@ -53,7 +53,7 @@ AV.LOOK_FIELDS = {
 -- check that every setting of a tool is either part of the look or
 -- listed as left out.
 AV.LOOK_LEFT_OUT = {
-    castbar = { "enabled", "loadOn", "point", "relativePoint", "x", "y", "anchorFrameName", "xFrac", "yFrac", "locked", "showInstant", "instantIconOnly", "instantNamePos", "instantNameSize", "instantNameColor", "instantHidden", "instantHideMounts", "instantHideGeneral", "instantHideOffGCD", "instantHideGlide", "instantShowConsumables" },
+    castbar = { "enabled", "deleted", "loadOn", "point", "relativePoint", "x", "y", "anchorFrameName", "xFrac", "yFrac", "locked", "showInstant", "instantIconOnly", "instantNamePos", "instantNameSize", "instantNameColor", "instantNameLayer", "instantHidden", "instantHideMounts", "instantHideGeneral", "instantHideOffGCD", "instantHideGlide", "instantShowConsumables" },
     resources = { "id", "name", "enabled", "resource", "point", "relativePoint", "x", "y",
         "anchorFrameName", "xFrac", "yFrac", "locked" },
     themes = { "id", "enabled", "locked" },
@@ -310,7 +310,7 @@ function AV.UI.PresetButtons(parent, opts)
     local obj = {}
     local function presets() return AV.GetLookPresets(opts.tool) end
     local DELETE, DISCARD, RESET = "DELETE_SAVED", "DISCARD_DEV", "RESET_ORIGINAL"
-    local load = UI.Dropdown(parent, 150, function()
+    function obj.choices()
         local list = {}
         for i, p in ipairs(presets()) do
             local mark = p.editsBuiltIn and " (dev edit)" or (p.dev and " (dev)" or "")
@@ -326,7 +326,8 @@ function AV.UI.PresetButtons(parent, opts)
             list[#list + 1] = { value = RESET, text = "Reset a set to the original..." }
         end
         return list
-    end, function() return nil end, function(i)
+    end
+    function obj.pick(i)
         if i == DELETE or i == DISCARD or i == RESET then
             AV.UI.DeletePresets:Open(opts.tool, (i == DISCARD and "discard") or (i == RESET and "reset") or "user")
             return
@@ -334,7 +335,9 @@ function AV.UI.PresetButtons(parent, opts)
         local p = presets()[i]
         if p then obj:SetLastLoaded({ name = p.name, category = p.category, user = p.user }) end
         if p and opts.onLoad then opts.onLoad(p) end
-    end, { maxRows = 20, menuWidth = 240 })
+    end
+    local load = UI.Dropdown(parent, 150, function() return obj.choices() end, function() return nil end,
+        function(i) obj.pick(i) end, { maxRows = 20, menuWidth = 240 })
     function load:Refresh() self.text:SetText("Load a preset...") end
     load:Refresh()
     UI.Tooltip(load, "Load a preset", "Puts a saved appearance into the editor: one of your presets or a ready-made one. It shows at once; Undo changes takes it back off.")
@@ -417,7 +420,7 @@ end
 function AV.AskSaveUserPreset(tool, snapshot, what, onSaved)
     AV.UI.NamePrompt:Open({
         title = "Save as new preset", text = "",
-        note = "Keeps the " .. what .. " in the editor under this name, for any character to load from Load a preset... It does not change what is on your screen.",
+        note = "Keeps the " .. what .. " in the editor under this name, for any character to use from the presets menu. It does not change what is on your screen.",
         onSave = function(name)
             local data = snapshot()
             if not data then
@@ -426,7 +429,7 @@ function AV.AskSaveUserPreset(tool, snapshot, what, onSaved)
             end
             local function save()
                 local saved = AV.SaveUserPreset(tool, name, data)
-                if saved then NS.Print("saved the preset \"" .. saved .. "\". Find it under Load a preset...") end
+                if saved then NS.Print("saved the preset \"" .. saved .. "\". Find it in the presets menu.") end
                 if onSaved then onSaved(saved) end
             end
             if AV.UserPresets(tool)[name] then
@@ -436,6 +439,66 @@ function AV.AskSaveUserPreset(tool, snapshot, what, onSaved)
             end
         end,
     })
+end
+
+--------------------------------------------------------------------------
+-- The Presets... menu (December 24, 2026, UI revamp)
+-- One button at the foot of a tool's page for everything about presets:
+-- Save as New Preset, Update, Import, Export, each preset to put on, and
+-- the rest of PresetButtons' menu. opts:
+--   buttons    AV.UI.PresetButtons' return (its own buttons are hidden)
+--   io         AV.UI.ImportExportButtons' return, or nil (also hidden)
+--   saveAs()   asks for a name and saves the editor as a new preset
+--   update()   saves the editor over the loaded preset
+--   loaded()   the player's preset loaded or saved last, or nil
+--   import(), export()    in place of io, for a tool with its own window
+--   extra      more lines: a list of { value, text, fn }
+--   choices(), pick(v)    in place of the buttons' own list
+-- Returns the menu button.
+--------------------------------------------------------------------------
+function AV.UI.PresetsMenu(parent, opts)
+    local UI = NS.UI
+    local pb, io = opts.buttons, opts.io
+    -- Kept for their work, not shown.
+    local shelf = CreateFrame("Frame", nil, parent)
+    shelf:Hide()
+    for _, b in ipairs({ pb.load, pb.dev, pb.devUpdate, io and io.import, io and io.export }) do b:SetParent(shelf) end
+    local function click(b)
+        local fn = b and b:GetScript("OnClick")
+        if fn then fn(b) end
+    end
+    local menu
+    menu = UI.Dropdown(parent, 110, function()
+        local list = { { value = "SAVE", text = "Save as New Preset..." } }
+        local loaded = opts.loaded and opts.loaded()
+        if loaded then list[#list + 1] = { value = "UPDATE", text = "Update \"" .. loaded .. "\"" } end
+        if io or opts.import then
+            list[#list + 1] = { value = "IMPORT", text = "Import..." }
+            list[#list + 1] = { value = "EXPORT", text = "Export..." }
+        end
+        for _, c in ipairs((opts.choices or pb.choices)()) do
+            list[#list + 1] = { value = c.value, text = type(c.value) == "number" and ("Use " .. c.text) or c.text }
+        end
+        for _, x in ipairs(opts.extra or {}) do list[#list + 1] = x end
+        if AV.DevMode and AV.DevMode() then
+            list[#list + 1] = { value = "DEV", text = "Save as built-in preset (dev)..." }
+            if pb.lastLoaded and not pb.lastLoaded.user then list[#list + 1] = { value = "DEVUPDATE", text = "Update preset (dev)" } end
+        end
+        return list
+    end, function() return nil end, function(v)
+        for _, x in ipairs(opts.extra or {}) do if x.value == v then x.fn() return end end
+        if v == "SAVE" then opts.saveAs()
+        elseif v == "UPDATE" then opts.update()
+        elseif v == "IMPORT" then if opts.import then opts.import() else click(io.import) end
+        elseif v == "EXPORT" then if opts.export then opts.export() else click(io.export) end
+        elseif v == "DEV" then click(pb.dev)
+        elseif v == "DEVUPDATE" then click(pb.devUpdate)
+        else (opts.pick or pb.pick)(v) end
+    end, { maxRows = 20, menuWidth = 240 })
+    function menu:Refresh() self.text:SetText("Presets...") end
+    menu:Refresh()
+    UI.Tooltip(menu, "Presets", "Keep this appearance under a name, put a saved one on, or share it as text with Import and Export.")
+    return menu
 end
 
 -- The window that lists presets of one tool with one action for the

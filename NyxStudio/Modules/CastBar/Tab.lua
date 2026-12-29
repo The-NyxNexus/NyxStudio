@@ -1,15 +1,15 @@
 -- NyxStudio/Modules/CastBar/Tab.lua
--- Last updated: December 6, 2026 10:04pm Pacific
+-- Last updated: December 28, 2026 8:17pm Pacific
 --
--- The Cast Bar tab: the Appearance row (which appearance the tab edits,
--- Copy from, Import, Export), a live preview of the bar, then the
--- standard sub-tabs (Size & Position, Colors, Icon & Ring, Text & Spark,
--- Frame & Fill, 3D Model, Visibility) and the Cast Bar's own (Casting,
--- Instant Casts), and the save bar (Undo changes, Save, Save as New
--- Preset). Every control edits a draft copy of the saved settings with
--- the edited appearance's look, and each change shows on the bar at once
--- (Tab:QueueLive). Undo changes goes back to where editing started, or
--- the last Save. Save as New Preset keeps the draft's look under a name.
+-- The Cast Bar tab (one page shape for every tool: UI revamp, December
+-- 24, 2026): on the left the list of appearances (Default, then this
+-- character's specs), on the right a live preview, one row of tabs
+-- (Basics, Fill, Frame, Icon, Text, Effects, Casting, Instant, Visibility)
+-- and Presets... at the foot. Pictures are art rows, picked in the gallery
+-- window (Shared/ArtDesigner.lua). Every control edits a draft copy of the
+-- saved settings with the edited appearance's look, and each change is
+-- saved and shows on the bar a moment later (Tab:QueueLive): there is no
+-- Save and no Undo.
 
 local ADDON_NAME, NS = ...
 local AV = NS.AV
@@ -21,19 +21,21 @@ AC.Tab = Tab
 
 local PAGE_W = NS.PAGE_WIDTH or 788
 local PAGE_H = NS.PAGE_HEIGHT or 588
--- The Appearance row sits under the heading; the preview, the sub-tabs
--- and their content follow it.
-local APPEARANCE_Y = -32
+-- The list of appearances, and the editor beside it.
+local LIST_W = 220
+local EDIT_X = LIST_W + 12
+local EDIT_W = PAGE_W - EDIT_X
+local TOP_Y = -34
 local PREVIEW_Y = -62
-local SUBTABS_Y = -138
-local CONTENT_Y = -166
-local CONTENT_H = PAGE_H - 166 - 32
+local SUBTABS_Y = -134
+local CONTENT_Y = -162
+local CONTENT_H = PAGE_H + CONTENT_Y - 32
 -- The preview panel's height.
-local PREVIEW_PANEL_H = 70
+local PREVIEW_PANEL_H = 64
 
 -- Where the left and right columns of a sub-tab start.
-local LX, RX = 14, 410
-local LEFT_W, RIGHT_W = 366, PAGE_W - RX - 14
+local LX, RX = 14, 400
+local LEFT_W, RIGHT_W = 366, EDIT_W - RX - 14
 
 -- How far along the preview bar's fill is drawn.
 local PREVIEW_PCT = 0.62
@@ -83,6 +85,12 @@ function Tab.LagSideLabel(orientation, side)
     return "Auto"
 end
 
+local INSTANT_NAME_LAYERS = {
+    { value = "BAR", text = "Same as the cast bar" },
+    { value = "HIGH", text = "Above the game's interface" },
+    { value = "TOOLTIP", text = "Above everything" },
+}
+
 local INSTANT_NAME_SPOTS = {
     { value = "ABOVE", text = "Name above" },
     { value = "BELOW", text = "Name below" },
@@ -110,19 +118,11 @@ local FILL_MODE_TEXT = {
 
 local ART_BLENDS = { { value = "BLEND", text = "Normal" }, { value = "ADD", text = "Add" }, { value = "MOD", text = "Multiply" } }
 
-local SUB_TABS = { "Size & Position", "Colors", "Icon & Ring", "Text & Spark", "Frame & Fill", "3D Model", "Visibility", "Casting", "Instant Casts" }
-local SUB_TAB_WIDTHS = { 108, 58, 88, 94, 94, 74, 88, 64, 94 }
--- Each sub-tab's place in SUB_TABS.
-Tab.SUB = { place = 1, colors = 2, icon = 3, text = 4, frame = 5, model = 6, showWhen = 7, casting = 8, instant = 9 }
+local SUB_TABS = { "Basics", "Fill", "Frame", "Layers", "Icon", "Text", "Effects", "Casting", "Instant", "Visibility" }
+local SUB_TAB_WIDTHS = { 72, 52, 66, 70, 56, 56, 74, 76, 74, 84 }
+-- Which tab each part is on.
+Tab.SUB = { place = 1, fill = 2, colors = 2, frame = 3, layers = 4, icon = 5, text = 6, model = 7, casting = 8, instant = 9, showWhen = 10 }
 
--- The parts of the Frame & Fill sub-tab, chosen at its top.
-local ART_PARTS = {
-    { value = "frame", text = "Frame" },
-    { value = "fill", text = "Fill texture" },
-    { value = "background", text = "Background" },
-    { value = "stages", text = "Stage textures" },
-    { value = "backing", text = "Backing" },
-}
 local STAGE_CHOICES = { { value = 1, text = "Stage 1" }, { value = 2, text = "Stage 2" }, { value = 3, text = "Stage 3" }, { value = 4, text = "Stage 4" } }
 local FILL_ART_MODES = { { value = "NONE", text = "Static" }, { value = "REVEAL", text = "Reveal" } }
 
@@ -184,7 +184,7 @@ function Tab:ResetDraft(keepUndo)
     self.dirty = false
         self.liveToken = (self.liveToken or 0) + 1
     self.liveKey = UI.Serialize and UI.Serialize(self.draft) or nil
-    -- What Undo changes goes back to: the saved settings and the edited
+    -- What Tab:Revert goes back to: the saved settings and the edited
     -- appearance's look as they are now. With keepUndo, an Undo point
     -- for the same appearance that has changes written since is kept,
     -- so closing and opening the window does not move it.
@@ -250,7 +250,7 @@ function Tab:Apply()
             -- The bar keeps showing its active appearance.
             Ap().ApplyActive()
         end
-        -- Saved: Undo changes now goes back to here.
+        -- Saved: Tab:Revert now goes back to here.
         self.liveToken = (self.liveToken or 0) + 1
         self.liveKey = UI.Serialize and UI.Serialize(d) or nil
         self.snapshot = { db = UI.Copy(db), look = UI.Copy(Ap().GetLook(self.editKey or "default")), key = self.editKey or "default" }
@@ -281,8 +281,7 @@ function Tab:Apply()
 end
 
 -- Puts a preset's look (AV.LOOK_FIELDS.castbar) into the draft. Place,
--- attach target, lock and On are kept; Save Changes saves it, Revert
--- undoes it.
+-- attach target, lock and On are kept.
 function Tab:LoadLook(look)
     if not self.draft then return end
     AV.ApplyLook("castbar", self.draft, look)
@@ -294,8 +293,9 @@ function Tab:LoadLook(look)
     Changed()
 end
 
--- Undo changes: puts the bar and the edited appearance back as they were
--- when editing started (or at the last Save), keeping where the bar sits.
+-- Puts the bar and the edited appearance back as they were when editing
+-- started (or at the last Tab:Apply), keeping where the bar sits. No button
+-- uses it since the UI revamp; the tests do.
 function Tab:Revert()
     self.liveToken = (self.liveToken or 0) + 1
     local snap, db = self.snapshot, AC.db
@@ -312,7 +312,7 @@ function Tab:Revert()
     self:RefreshAll()
 end
 
--- Where the bar sits; Undo changes leaves these as they are.
+-- Where the bar sits; Tab:Revert leaves these as they are.
 Tab.PLACE_FIELDS = { "point", "relativePoint", "x", "y", "anchorFrameName", "xFrac", "yFrac", "locked" }
 
 --------------------------------------------------------------------------
@@ -321,7 +321,7 @@ Tab.PLACE_FIELDS = { "point", "relativePoint", "x", "y", "anchorFrameName", "xFr
 -- in a row are written once): its look to the appearance being edited
 -- and, for the appearance the bar shows, to the bar. Save does the same
 -- and also loads a 3D model again a few times and makes it the point
--- Undo changes goes back to.
+-- Tab:Revert goes back to.
 --------------------------------------------------------------------------
 
 Tab.LIVE_DELAY = 0.15
@@ -400,12 +400,12 @@ end
 
 -- Creates the preview panel at the top of the page.
 function Tab:BuildPreview(page)
-    local pv = UI.At(UI.Panel(page, PAGE_W, PREVIEW_PANEL_H), page, 0, PREVIEW_Y)
+    local pv = UI.At(UI.Panel(page, EDIT_W, PREVIEW_PANEL_H), page, EDIT_X, PREVIEW_Y)
     UI.At(UI.Text(pv, "Live preview", nil, UI.MUTED), pv, 10, -8)
 
     -- group holds the icon and the bar so both can be centered together.
     local group = CreateFrame("Frame", nil, pv)
-    group:SetPoint("CENTER", pv, "CENTER", 0, -6)
+    group:SetPoint("CENTER", pv, "CENTER", 0, 0)
 
     local bar = CreateFrame("Frame", nil, group)
     local base = bar:GetFrameLevel() or 0
@@ -600,12 +600,25 @@ function Tab:DrawPreview()
         p.fillArtClip:ClearAllPoints()
         p.fillArtClip:SetAllPoints(p.frame)
     end
-    p.barFrame:Apply(AV.ShownBorder(d), p.frame, (d.edgeSize or AV.BORDER_SIZE_DEFAULT) * scale, AV.BorderColor(d, AC.RingRGB(d)))
+    p.barFrame:Apply(AV.ShownBorder(d), p.frame, (d.edgeSize or AV.BORDER_SIZE_DEFAULT) * scale, AV.BorderColor(d, AC.FrameRGB(d)))
     -- The painted slab behind the bar, scaled with the preview.
     if AV.ApplyBarBacking then
-        p.backingOwner = p.backingOwner or { frame = p.frame }
-        local bk = type(d.backing) == "table" and d.backing or nil
-        p.backingOwner.config = { backing = bk and { show = bk.show, nyx = bk.nyx, pad = (tonumber(bk.pad) or AV.BAR_BACKING_PAD_DEFAULT) * scale, tint = bk.tint } or nil }
+        -- It is trimmed to the preview: a backing with its own size can be
+        -- far bigger than the bar.
+        if not p.backingOwner then
+            local clip = CreateFrame("Frame", nil, p.panel)
+            clip:SetPoint("TOPLEFT", p.panel, "TOPLEFT", 1, -1)
+            clip:SetPoint("BOTTOMRIGHT", p.panel, "BOTTOMRIGHT", -1, 1)
+            pcall(clip.SetClipsChildren, clip, true)
+            local host = CreateFrame("Frame", nil, clip)
+            host:SetAllPoints(p.frame)
+            local under = math.max(0, (p.frame:GetFrameLevel() or 1) - 1)
+            clip:SetFrameLevel(under)
+            host:SetFrameLevel(under)
+            p.backingOwner = { frame = host }
+        end
+        p.backingOwner.frontAnchor = p.top
+        p.backingOwner.config = { backing = AV.ScaledBarBacking(d.backing, scale) }
         AV.ApplyBarBacking(p.backingOwner)
     end
     -- Backdrop art and 3D model, stacked as on the bar.
@@ -660,7 +673,7 @@ local function SetOffset(x, y)
     local d = D()
     d.x, d.y = x, y
     local target = AV.ResolveAnchorTarget(d)
-    d.xFrac, d.yFrac = AV.DeriveFracOffset(x, y, target:GetWidth(), target:GetHeight())
+    d.xFrac, d.yFrac = AV.DeriveFracOffset(x, y, target:GetWidth(), target:GetHeight(), d)
     Changed()
 end
 
@@ -694,6 +707,24 @@ function Tab:BuildPlace(f)
                 st.growth = UI.Segment(st, growthChoices, Access("growth"), function(v) D().growth = v; Changed() end, 88)
                 st:Row("Fills", st.growth, { tip = "Which way the bar fills during a cast. Center out fills from the middle toward both ends." })
             end,
+            -- A bar with a Nyx animated fill keeps the fill's 16:1 shape
+            -- (Shared/Art.lua, AV.ANIM_RATIO).
+            shapeLock = function(on, st) return Tab:AnimShapeLock(on, st) end,
+            after = function(st)
+                st.animSize = UI.Dropdown(st, 160, AV.AnimSizeChoices(), function() return D() and AV.AnimSizeOf(D()) end, function(v)
+                    local d = D()
+                    if d and AV.SetAnimSize(d, v) then
+                        d.animShapeFree = nil
+                        Changed()
+                    end
+                end, { placeholder = "Your own size" })
+                st:Row("Fill sizes", st.animSize, { showIf = function() return Tab:UsesAnimatedFill() end,
+                    tip = "Sizes in the 16:1 shape Nyx animated fills are painted in." })
+                st:Note("This bar has a Nyx animated fill, so it keeps the 16:1 shape the fill is painted in. Untick Lock the ratio to size it freely.",
+                    { showIf = function() return Tab:UsesAnimatedFill() and not D().animShapeFree end, lines = 3 })
+                st:Note("This size stretches the animated fill. Tick Lock the ratio to give the bar its 16:1 shape back.",
+                    { color = UI.GOLD, showIf = function() local d = D(); return Tab:UsesAnimatedFill() and d.animShapeFree and not AV.HasAnimShape(d) end })
+            end,
         },
         position = false,
     })
@@ -723,18 +754,55 @@ function Tab:SyncLayout()
         for i, b in ipairs(self.lagSide.buttons) do b:SetText(Tab.LagSideLabel(d.orientation, LAG_SIDES[i])) end
     end
     if self.channelMode then
+        -- A bar growing from the center has three ways to fill a channel;
+        -- a bar growing forward or in reverse has two.
         local center = d.growth == "CENTER"
-        for _, b in ipairs(self.channelMode.buttons) do b:SetEnabled(center) end
-        self.channelModeLabel:SetAlpha(center and 1 or UI.DISABLED_ALPHA)
-        self.channelModeNote:SetShown(not center)
+        self.channelMode:SetShown(center)
+        self.channelModeLabel:SetShown(center)
+        self.channelFill:SetShown(not center)
+        self.channelFillLabel:SetShown(not center)
     end
+end
+
+-- The bar as a picture for it is made: lying down. A vertical bar's
+-- picture is turned to run along it when drawn (AV.ArtForBar).
+local function ArtTarget()
+    local d = D()
+    local w, h = d.width, d.height
+    if AV.IsVerticalBar(d) then w, h = h, w end
+    return { name = "Cast Bar", width = w, height = h, bar = true }
+end
+
+-- What the gallery window puts back on Cancel: the whole draft as it is
+-- now (a picked fill can bring a background and a size with it).
+local function HoldDraft()
+    local key, was = Tab.editKey, UI.Copy(Tab.draft)
+    return function()
+        local d = Tab.draft
+        if not d or Tab.editKey ~= key then return end
+        for k in pairs(d) do if was[k] == nil then d[k] = nil end end
+        for k, v in pairs(was) do d[k] = v end
+        for _, e in ipairs({ Tab.artDesigner, Tab.fillArtDesigner, Tab.stageArtDesigner }) do e:Load() end
+        Changed()
+    end
+end
+
+-- Builds an art row on f (AV.UI.ArtRow's opts).
+local function ArtRow(f, opts)
+    opts.changed = Changed
+    opts.defaults = function() return AV.CreateDefaultArtLayerConfig() end
+    opts.target = ArtTarget
+    opts.hold = HoldDraft
+    opts.forWhat = opts.forWhat or function() return "the cast bar" end
+    opts.look, opts.nyx, opts.forgetOnRemove = true, true, true
+    opts.blends, opts.defaultBlend = ART_BLENDS, "BLEND"
+    return AV.UI.ArtRow(f, opts)
 end
 
 --------------------------------------------------------------------------
 -- Icon & Ring sub-tab
 -- The shared Icon & Ring panel (Shared/Panels.lua): the icon and its ring
--- on the left, the border and the ring glow on the right, each with its
--- own color.
+-- and its edge on the left, the glow on the right.
 --------------------------------------------------------------------------
 
 function Tab:BuildIcon(f)
@@ -749,19 +817,20 @@ function Tab:BuildIcon(f)
     end
     self.iconPanel = AV.BuildIconRing(f, LX, -12, Opts({
         width = LEFT_W,
-        keys = { show = "showIcon", shape = "iconShape", place = "iconPosition", ring = "showRing", ringArt = "ringArt", ringColor = "ringColor" },
-        defaults = { shape = "ROUND", place = "MIDDLE", ringArt = "DEFAULT" },
+        keys = { show = "showIcon", shape = "iconShape", place = "iconPosition", size = "castIconSize", ring = "showRing", ringArt = "ringArt", ringColor = "ringColor", ringMatch = "ringMatch",
+            border = "showBorder", borderSize = "borderSize", borderColor = "borderColor", borderMatch = "borderMatch" },
+        defaults = { shape = "ROUND", place = "MIDDLE", size = AC.ICON_SIZE, ringArt = "DEFAULT", ringMatch = false, borderSize = 2, borderMatch = false },
+        borderMax = AC.BORDER_MAX, barColor = function() return { AC.BarRGB(D()) } end,
         shapes = ICON_SHAPES, shapeW = 80, places = positions, placeW = 80,
-        notes = { icon = "The icon and its ring keep one size and fit the bar's height." },
+        sizeMin = AC.ICON_SIZE_MIN, sizeMax = AC.ICON_SIZE_MAX,
+        notes = { icon = "The ring sizes itself to the icon." },
     }))
     self.glowPanel = AV.BuildIconRing(f, RX, -12, Opts({
         width = RIGHT_W,
-        keys = { border = "showBorder", borderSize = "borderSize", borderColor = "borderColor",
-            glow = "ringGlow", glowColor = "glowColor", glowMatch = "glowMatch" },
-        defaults = { borderSize = 2, glow = "NONE" },
-        borderMax = AC.BORDER_MAX,
+        keys = { glow = "ringGlow", glowColor = "glowColor", glowMatch = "glowMatch" },
+        defaults = { glow = "NONE" },
     }))
-    self.iconShape, self.iconPosition, self.ringArt = self.iconPanel.shape, self.iconPanel.place, self.iconPanel.ringArt
+    self.iconShape, self.iconPosition, self.iconEdge = self.iconPanel.shape, self.iconPanel.place, self.iconPanel.edge
     self.ringGlow, self.glowColor, self.glowMatch = self.glowPanel.glow, self.glowPanel.glowColor, self.glowPanel.glowMatch
     C(self.iconPanel)
     C(self.glowPanel)
@@ -816,7 +885,7 @@ function Tab:BuildCasting(f)
         { value = "OUT", text = "Center out" },
         { value = "SHRINK", text = "Shrink in" },
         { value = "EDGES", text = "Edges in" },
-    }, function() return D().channelCenterMode or "OUT" end, function(v) D().channelCenterMode = v; Changed() end, 88))
+    }, function() return D().channelCenterMode or "SHRINK" end, function(v) D().channelCenterMode = v; Changed() end, 88))
     self.channelModeLabel = UI.Row(f, -38, "Channels", self.channelMode, LX, 94)
     UI.Tooltip(self.channelMode.buttons[1], "Center out", "A channeled spell fills from the middle out, like a cast.")
     UI.Tooltip(self.channelMode.buttons[2], "Shrink in", "A channeled spell starts full and empties toward the middle as it runs out.")
@@ -827,7 +896,15 @@ function Tab:BuildCasting(f)
     end)
     UI.Tooltip(chanPreview, "Preview a channel", "Plays a 3 second sample channel on your bar, with its saved settings.")
     self.channelPreview = chanPreview
-    self.channelModeNote = UI.At(UI.Text(f, "Only when the bar fills Center out (Size & Position).", nil, UI.MUTED, LEFT_W - 230), f, LX + 222, -62)
+    -- In the same place, for a bar growing forward or in reverse (Tab:SyncLayout
+    -- shows one or the other).
+    self.channelFill = C(UI.Segment(f, {
+        { value = "DRAIN", text = "Full to empty" },
+        { value = "FILL", text = "Empty to full" },
+    }, function() return D().channelFill or "DRAIN" end, function(v) D().channelFill = v; Changed() end, 110))
+    self.channelFillLabel = UI.Row(f, -38, "Channels", self.channelFill, LX, 94)
+    UI.Tooltip(self.channelFill.buttons[1], "Full to empty", "A channeled spell starts full and empties back toward where the bar starts as it runs out, like the game's own cast bar.")
+    UI.Tooltip(self.channelFill.buttons[2], "Empty to full", "A channeled spell fills like a cast.")
 
     UI.Section(f, "Lag zone", LX, -96, LEFT_W)
     C(UI.At(UI.Check(f, "Show the lag zone", Access("showLag")), f, LX, -122))
@@ -861,7 +938,7 @@ function Tab:BuildCasting(f)
     shakeTest:SetScript("OnClick", function()
         if AC.CastBar.frame then AC.CastBar:Shake(true, D().shakeStrength) end
     end)
-    UI.Tooltip(shakeTest, "Test", "Shakes your bar once at this strength. Turn on Move mode or preview a cast to see it.")
+    UI.Tooltip(shakeTest, "Test", "Shakes your bar once at this strength. Click Move Mode or preview a cast to see it.")
     self.shakeTest = shakeTest
     UI.Tooltip(self.shakeStrength.buttons[1], "Gentle", "The game's own shake: four jolts of 1 to 2 pixels.")
     UI.Tooltip(self.shakeStrength.buttons[2], "Medium", "Twice the game's shake.")
@@ -894,15 +971,8 @@ function Tab:BuildCasting(f)
     end)
     UI.Tooltip(stagePreview, "Preview", "Plays a 3 second sample empowered cast on your bar, with its saved settings.")
     self.stagePreview = stagePreview
-    local textures = UI.At(UI.Button(f, 150, 22, "Stage textures..."), f, RX + 118, -176)
-    textures:SetScript("OnClick", function()
-        Tab.artPart = "stages"
-        Tab.subTabs:Select(Tab.SUB.frame)
-        Tab:SyncArt()
-    end)
-    UI.Tooltip(textures, "Stage textures", "A picture for each stage's part of the fill, on Frame & Fill.")
-    self.stageTexturesButton = textures
-    UI.At(UI.Text(f, "The stage colors come from a color scheme too (Colors).", nil, UI.MUTED, RIGHT_W), f, RX, -208)
+    UI.At(UI.Text(f, "A color scheme sets the stage colors too (Fill, Scheme).", nil, UI.MUTED, RIGHT_W), f, RX, -206)
+    self:BuildStageArt(f)
 end
 
 --------------------------------------------------------------------------
@@ -913,7 +983,7 @@ end
 --------------------------------------------------------------------------
 
 -- How many hidden spells the list shows at once.
-local HIDDEN_ROWS = 9
+local HIDDEN_ROWS = 7
 
 -- Returns the draft's hidden spell IDs, sorted by name.
 function Tab:HiddenSpellIDs()
@@ -992,18 +1062,22 @@ function Tab:BuildInstant(f)
     self.instantNameColor = C(UI.Swatch(f, ColorAccess("instantNameColor")))
     UI.Row(f, -122, "Name color", self.instantNameColor, LX, 90)
 
-    self.consumablesCheck = C(UI.At(UI.Check(f, "Show items you use (potions, trinkets)", Access("instantShowConsumables")), f, LX, -148))
+    self.instantNameLayer = C(UI.Dropdown(f, 210, INSTANT_NAME_LAYERS, Access("instantNameLayer")))
+    UI.Row(f, -150, "Name layer", self.instantNameLayer, LX, 90)
+    UI.Tooltip(self.instantNameLayer, "Name layer", "What the instant cast name draws in front of, apart from the cast bar's own Layer. Above everything: over every bar, window, menu and tooltip.")
+
+    self.consumablesCheck = C(UI.At(UI.Check(f, "Show items you use (potions, trinkets)", Access("instantShowConsumables")), f, LX, -176))
     UI.Tooltip(self.consumablesCheck, "Show items you use", "Using a potion, healthstone, food, an on-use trinket or any other item with a use (in your bags or worn) shows it like an instant cast, with the item's name and icon, so you can see it went off.")
 
-    UI.Section(f, "Never show", LX, -184, LEFT_W)
-    self.hideMounts = C(UI.At(UI.Check(f, "Mounts", Access("instantHideMounts")), f, LX, -210))
-    self.hideGeneral = C(UI.At(UI.Check(f, "General and racial spells", Access("instantHideGeneral")), f, LX, -236))
+    UI.Section(f, "Never show", LX, -212, LEFT_W)
+    self.hideMounts = C(UI.At(UI.Check(f, "Mounts", Access("instantHideMounts")), f, LX, -238))
+    self.hideGeneral = C(UI.At(UI.Check(f, "General and racial spells", Access("instantHideGeneral")), f, LX, -264))
     UI.Tooltip(self.hideGeneral, "General and racial spells", "The spells on the first line of your spellbook: racials and the spells every class has.")
-    self.hideOffGCD = C(UI.At(UI.Check(f, "Spells off the global cooldown", Access("instantHideOffGCD")), f, LX, -262))
+    self.hideOffGCD = C(UI.At(UI.Check(f, "Spells off the global cooldown", Access("instantHideOffGCD")), f, LX, -290))
     UI.Tooltip(self.hideOffGCD, "Spells off the global cooldown", "Spells that don't start the global cooldown, such as many defensives and movement spells. When the game hides the cooldown in combat a spell can't be told apart, so it shows.")
-    self.hideGlide = C(UI.At(UI.Check(f, "Glide and Soar from jumping in the air", Access("instantHideGlide")), f, LX, -288))
+    self.hideGlide = C(UI.At(UI.Check(f, "Glide and Soar from jumping in the air", Access("instantHideGlide")), f, LX, -316))
     UI.Tooltip(self.hideGlide, "Glide and Soar", "Evokers and Demon Hunters glide when they jump again in the air, and Dracthyr can Soar; each counts as an instant cast.")
-    UI.At(UI.Text(f, "Each instant cast is checked against these and your hidden spells. /studio castdebug says why one was skipped.", nil, UI.MUTED, LEFT_W), f, LX, -316)
+    UI.At(UI.Text(f, "Each instant cast is checked against these and your hidden spells. /studio castdebug says why one was skipped.", nil, UI.MUTED, LEFT_W), f, LX, -344)
 
     UI.Section(f, "Hidden spells", RX, -12, 366)
     local addBox = UI.Edit(f, 240, function() return "" end, function() end)
@@ -1039,13 +1113,14 @@ function Tab:BuildInstant(f)
         Tab:SyncInstant()
     end)
 
-    UI.Section(f, "Shown lately", RX + 380, -12, RIGHT_W - 380)
-    UI.At(UI.Text(f, "Instant casts the bar showed. Hide one in a click.", nil, UI.MUTED, RIGHT_W - 380), f, RX + 380, -38)
+    local ly = -86 - (HIDDEN_ROWS + 1) * 24
+    UI.Section(f, "Shown lately", RX, ly, 366)
+    UI.At(UI.Text(f, "Instant casts the bar showed. Hide one in a click.", nil, UI.MUTED, 366), f, RX, ly - 24)
     self.recentRows = {}
     for i = 1, AC.RECENT_INSTANTS do
-        self.recentRows[i] = UI.At(SpellRow(f, RIGHT_W - 380, "Hide", function(id) Tab:SetSpellHidden(id, true) end), f, RX + 380, -86 - (i - 1) * 24)
+        self.recentRows[i] = UI.At(SpellRow(f, 360, "Hide", function(id) Tab:SetSpellHidden(id, true) end), f, RX, ly - 44 - (i - 1) * 24)
     end
-    self.recentEmpty = UI.At(UI.Text(f, "None yet this session.", nil, UI.MUTED), f, RX + 380, -90)
+    self.recentEmpty = UI.At(UI.Text(f, "None yet this session.", nil, UI.MUTED), f, RX, ly - 48)
     AC.OnRecentInstant = function() if Tab.page and Tab.draft then Tab:SyncInstant() end end
 end
 
@@ -1137,40 +1212,71 @@ end
 
 local GRADIENT_DIRS = { { value = "HORIZONTAL", text = "Horizontal" }, { value = "VERTICAL", text = "Vertical" } }
 
-function Tab:BuildColors(f)
-    local CX = 560
-    UI.Section(f, "Bar", LX, -12, 430)
-    UI.Row(f, -38, "Fill color", C(UI.Swatch(f, ColorAccess("fillColor"))))
-    UI.Row(f, -66, "Blend into", C(UI.Swatch(f, ColorAccess("fillColor2"))))
-    C(UI.At(UI.Check(f, "Blend into a second color", Access("fillBlend")), f, LX + 120, -94))
-    UI.At(UI.Text(f, "Direction", nil, UI.LABEL), f, LX + 248, -70)
-    local dir = C(UI.At(UI.Segment(f, GRADIENT_DIRS, function() return AC.GradientDir(D()) end, function(val)
+function Tab:BuildFill(f)
+    local LW = 100
+    UI.Section(f, "Fill", LX, -12, LEFT_W)
+    UI.At(UI.Text(f, "Picture", nil, UI.LABEL), f, LX, -44)
+    self.fillArtDesigner = ArtRow(f, {
+        rowX = LX + LW, rowY = -36, rowW = LEFT_W - LW, title = "Fill",
+        get = function() return D().fillArt end,
+        set = function(a) local was = Tab:UsesAnimatedFill(); D().fillArt = a; Tab:CompanionBackground(); Tab:AnimShapeAfterArt(was) end,
+        schemes = function(v, w) Tab:BuildSchemes(v, w) end,
+        note = "Drawn over the fill color and the 3D model.",
+    })
+    self.fillArtSeg = C(UI.Segment(f, FILL_ART_MODES, function() return D().fillArtFill or "NONE" end,
+        function(val) D().fillArtFill = (val == "REVEAL") and "REVEAL" or nil; Changed() end, 90))
+    UI.Row(f, -72, "It shows", self.fillArtSeg, LX, LW)
+    UI.Tooltip(self.fillArtSeg, "It shows", "Static: the picture always shows whole. Reveal: more of it shows as the cast fills.")
+    self.fillSwatch = C(UI.Swatch(f, ColorAccess("fillColor")))
+    UI.Row(f, -104, "Color", self.fillSwatch, LX, LW)
+    self.fillBlend = C(UI.At(UI.Check(f, "Blend into a second color", Access("fillBlend")), f, LX + LW, -132))
+    self.fillToSwatch = C(UI.Swatch(f, ColorAccess("fillColor2")))
+    UI.Row(f, -156, "Second color", self.fillToSwatch, LX, LW)
+    local dir = C(UI.Segment(f, GRADIENT_DIRS, function() return AC.GradientDir(D()) end, function(val)
         local d = D()
         d.fillGradientDir = (val ~= AC.GradientDir({ orientation = d.orientation })) and val or nil
         Changed()
-    end, 72), f, LX + 304, -66))
+    end, 80))
+    UI.Row(f, -184, "Direction", dir, LX, LW)
     UI.Tooltip(dir, "Direction", "Which way the blend runs: Horizontal goes from the first color on the left to the second on the right; Vertical goes from the bottom to the top.")
-    -- The background color is on Frame & Fill, Background (one place).
-    local opacity = C(UI.Slider(f, 160, AC.FILL_OPACITY_MIN, 1, 0.05, function() return D().fillOpacity or 1 end,
+    self.gradientDir = dir
+    local opacity = C(UI.Slider(f, 150, AC.FILL_OPACITY_MIN, 1, 0.05, function() return D().fillOpacity or 1 end,
         function(v) D().fillOpacity = v; Changed() end, function(v) return math.floor(v * 100 + 0.5) .. "%" end))
-    UI.Row(f, -120, "Fill opacity", opacity, LX, 100)
-    UI.Tooltip(opacity, "Fill opacity", "How solid the fill color is. Lower it to let the background, its art and the 3D model show through the fill.")
-    UI.At(UI.Text(f, "Click a swatch to open the color picker; right-click for class color. Hex codes can be pasted too. The background color is on Frame & Fill, Background.", nil, UI.MUTED, 440), f, LX, -152)
+    UI.Row(f, -212, "Opacity", opacity, LX, LW)
+    UI.Tooltip(opacity, "Fill opacity", "How solid the fill color is. Lower it to let what is behind and the 3D model show through the fill.")
+    self.schemeOpen = UI.Button(f, 90, 20, "Choose...")
+    UI.Row(f, -240, "Scheme", self.schemeOpen, LX, LW)
+    self.schemeOpen:SetScript("OnClick", function() Tab.fillArtDesigner:Open("SCHEMES") end)
+    UI.Tooltip(self.schemeOpen, "Color schemes", "Ready-made colors for the fill, the ring and the empowered stages, the same ones as the resource bars, and your own.")
+    self.customNote = UI.Text(f, "", nil, UI.MUTED)
+    self.customNote:SetPoint("LEFT", self.schemeOpen, "RIGHT", 10, 0)
+    self.colorNote = UI.At(UI.Text(f, "", nil, UI.MUTED, LEFT_W), f, LX, -274)
 
-    -- Cast states in the right column. The ring, border and glow colors
-    -- are on Icon & Ring, the stage colors on Casting.
-    UI.Section(f, "Cast states", CX, -12, PAGE_W - CX - 14)
-    UI.Row(f, -38, "Can't interrupt", C(UI.Swatch(f, ColorAccess("notInterruptibleColor"))), CX, 100)
-    UI.Row(f, -66, "Interrupted", C(UI.Swatch(f, ColorAccess("failColor"))), CX, 100)
-    self.statesNote = UI.At(UI.Text(f, "Also shows when a cast fails.", nil, UI.MUTED, PAGE_W - CX - 14), f, CX, -90)
+    UI.Section(f, "Behind the fill", RX, -12, RIGHT_W)
+    local bgGet, bgSet = ColorAccess("bgColor")
+    self.bgSwatch = C(UI.Swatch(f, bgGet, bgSet, true, { tight = true }))
+    UI.Row(f, -38, "Color", self.bgSwatch, RX, LW)
+    UI.Tooltip(self.bgSwatch.swatch, "Color", "The plain color behind the bar, with its opacity: it shows where the bar is empty.")
+    UI.At(UI.Text(f, "Picture", nil, UI.LABEL), f, RX, -74)
+    self.artDesigner = ArtRow(f, {
+        rowX = RX + LW, rowY = -66, rowW = RIGHT_W - LW, title = "Behind the fill", nyxBacks = true,
+        get = function() return D().artLayer end,
+        set = function(a) local was = Tab:UsesAnimatedFill(); D().artLayer = a; Tab:AnimShapeAfterArt(was) end,
+        note = "Drawn under the fill and the 3D model, over the background color.",
+    })
 
-    UI.Section(f, "Color schemes", LX, -240, PAGE_W - 28)
-    UI.At(UI.Text(f, "Sets the fill colors, the ring color and the empowered stage colors.", nil, UI.MUTED, 610), f, LX, -264)
-    self.customNote = UI.Text(f, "Custom colors", nil, UI.GOLD)
-    self.customNote:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -264)
-    self.chips = UI.PresetGrid(f, LX, -284, 8, function(preset) Tab:UsePreset(preset) end)
+    UI.Section(f, "Cast states", RX, -112, RIGHT_W)
+    UI.Row(f, -138, "Can't interrupt", C(UI.Swatch(f, ColorAccess("notInterruptibleColor"))), RX, LW)
+    UI.Row(f, -166, "Interrupted", C(UI.Swatch(f, ColorAccess("failColor"))), RX, LW)
+    self.statesNote = UI.At(UI.Text(f, "Interrupted also shows when a cast fails.", nil, UI.MUTED, RIGHT_W), f, RX, -194)
+end
+
+-- Builds the Color schemes tab of the gallery window.
+function Tab:BuildSchemes(c, w)
+    UI.At(UI.Text(c, "Sets the fill's two colors, the ring color and the empowered stage colors.", nil, UI.MUTED, w - 270), c, 0, -8)
+    self.chips = UI.PresetGrid(c, 0, -36, 6, function(preset) Tab:UsePreset(preset) end)
     NS.OnColorSchemesChanged(function() if Tab.draft then Tab:SyncColors() end end)
-    self.schemeButtons = UI.SchemeButtons(f, 640, -260,
+    self.schemeButtons = UI.SchemeButtons(c, w - 248, -4,
         function()
             local d = D()
             return d.fillColor, d.fillBlend and d.fillColor2 or d.fillColor, d.ringColor,
@@ -1181,9 +1287,12 @@ end
 
 -- Highlights the chosen preset chip, or shows the Custom note.
 function Tab:SyncColors()
+    self.fillArtSeg:SetAlpha(D().fillArt and 1 or UI.DISABLED_ALPHA)
     local name = self:PresetName()
     self.chips:Refresh(name)
-    self.customNote:SetShown(name == "Custom")
+    self.customNote:SetText(name == "Custom" and "Custom" or UI.Grad(name))
+    self.colorNote:SetText(D().fillArt and "The picture covers the color. The color still shows through where the picture is see-through."
+        or "Right-click a color for your class color.")
     if self.schemeButtons then self.schemeButtons:Refresh() end
 end
 
@@ -1198,9 +1307,9 @@ end
 
 -- The model preview box, and the column to its right. The box has the
 -- shape of a wide bar's scene, so the outline can reach all of it.
-local MODEL_BOX_W, MODEL_BOX_H = 372, 260
+local MODEL_BOX_W, MODEL_BOX_H = 300, 210
 local MODEL_RX = LX + MODEL_BOX_W + 12
-local MODEL_RW = PAGE_W - MODEL_RX - 14
+local MODEL_RW = EDIT_W - MODEL_RX - 14
 local MODEL_VIEW_H = CONTENT_H - 70 - 8
 
 function Tab:BuildModel(f)
@@ -1241,12 +1350,9 @@ end
 
 -- Builds the Frame part: the frame round the bar (AV.UI.BorderPicker).
 function Tab:BuildFrames(f)
-    local holder = CreateFrame("Frame", nil, f)
-    holder:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -40)
-    holder:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
-    self.framePanel = holder
-    self.framePicker = AV.UI.BorderPicker(holder, {
-        x = LX, y = -4, w = PAGE_W - 2 * LX, h = CONTENT_H - 52,
+    UI.Section(f, "Frame", LX, -12, EDIT_W - 2 * LX)
+    self.framePicker = AV.UI.BorderPicker(f, {
+        x = LX, y = -38, w = EDIT_W - 2 * LX, h = 170,
         get = function() return D().edgeStyle end,
         set = function(key) D().edgeStyle = key end,
         getColor = function()
@@ -1259,139 +1365,59 @@ function Tab:BuildFrames(f)
         getSize = function() return D().edgeSize end,
         setSize = function(n) D().edgeSize = n end,
         matchColor = function() return AC.RingRGB(D()) end,
+        getMatchBar = function() return D().edgeMatchBar == true end,
+        setMatchBar = function(on) D().edgeMatchBar = on or nil end,
+        barColor = function() return AC.BarRGB(D()) end,
         matchLabel = "Match the ring color", matchWhat = "the ring color",
         changed = Changed,
     })
 end
 
--- Builds the Frame & Fill sub-tab: one part at a time, chosen at its top.
-function Tab:BuildArt(f)
-    self.artPart = "frame"
-    self.artChooser = UI.Segment(f, ART_PARTS, function() return Tab.artPart end,
-        function(v) Tab.artPart = v; Tab:SyncArt() end, 110)
-    UI.Row(f, -12, "Editing", self.artChooser, LX, 80)
-    UI.Tooltip(self.artChooser, "Editing", "Frame: the frame round the bar. Fill texture: a picture over the fill (it can stay whole or be uncovered as the cast fills). Background: a picture under everything. Stage textures: a picture for each empowered stage. Backing: a painted slab behind the whole bar." .. (AV.HasNyxFills() and " The pictures can be Nyx fills." or ""))
-    self:BuildFrames(f)
-    -- The bar as a picture for it is made: lying down. A vertical bar's
-    -- picture is turned to run along it when drawn (AV.ArtForBar).
-    local function Target()
-        local d = D()
-        local w, h = d.width, d.height
-        if AV.IsVerticalBar(d) then w, h = h, w end
-        return { name = "Cast Bar", width = w, height = h, bar = true }
-    end
-    self.fillArtDesigner = AV.UI.ArtDesigner(f, {
-        get = function() return D().fillArt end,
-        set = function(a) D().fillArt = a end,
-        changed = Changed,
-        defaults = function() return AV.CreateDefaultArtLayerConfig() end,
-        target = Target,
-        x = LX, y = -44, w = PAGE_W - 2 * LX, h = CONTENT_H - 52,
-        columns = 5, rows = 2,
-        look = true, blends = ART_BLENDS, defaultBlend = "BLEND",
-        forgetOnRemove = true,
-        extra = function(v, y)
-            Tab.fillArtSeg = C(UI.Segment(v, FILL_ART_MODES, function() return D().fillArtFill or "NONE" end,
-                function(val) D().fillArtFill = (val == "REVEAL") and "REVEAL" or nil; Changed() end, 90))
-            UI.Row(v, y, "Fill", Tab.fillArtSeg, 0, 110)
-            UI.Tooltip(Tab.fillArtSeg, "Fill", "Static: the texture always shows whole. Reveal: more of it shows as the cast fills, the same as a 3D model set to Reveal.")
-            return y - 30
-        end,
-        note = "Drawn over the fill color and the 3D model." .. (AV.HasNyxFills() and " The Nyx Fills category has fills painted for bars." or ""),
-    })
-    -- Background: the plain color (also on Colors) above the picture.
-    self.bgColorRow = CreateFrame("Frame", nil, f)
-    self.bgColorRow:SetSize(PAGE_W - 2 * LX, 24)
-    self.bgColorRow:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -44)
-    local bgGet, bgSet = ColorAccess("bgColor")
-    self.bgColorRow.swatch = C(UI.Swatch(self.bgColorRow, bgGet, bgSet, true))
-    self.bgSwatch = self.bgColorRow.swatch
-    UI.Row(self.bgColorRow, 0, "Background color", self.bgColorRow.swatch, LX, 130)
-    UI.Tooltip(self.bgColorRow.swatch.swatch, "Background color", "The plain color behind the bar, with its opacity. A picture chosen below is drawn over it.")
-    self.artDesigner = AV.UI.ArtDesigner(f, {
-        get = function() return D().artLayer end,
-        set = function(a) D().artLayer = a end,
-        changed = Changed,
-        defaults = function() return AV.CreateDefaultArtLayerConfig() end,
-        target = Target,
-        x = LX, y = -74, w = PAGE_W - 2 * LX, h = CONTENT_H - 82,
-        columns = 5, rows = 2,
-        look = true, blends = ART_BLENDS, defaultBlend = "BLEND",
-        forgetOnRemove = true,
-        note = "Drawn under the fill and the 3D model, over the background color. No picture: the background color alone." .. (AV.HasNyxFills() and " The Nyx fills work here too." or ""),
-    })
-    self:BuildStageArt(f)
-    self.backingPanel = AV.UI.BarBackingPanel(f, {
-        x = LX, y = -48, w = PAGE_W - 2 * LX, noun = "cast bar",
+-- Builds the Layers tab: art over and under the cast bar
+-- (Shared/LayersPanel.lua).
+function Tab:BuildLayers(f)
+    self.layers = AV.UI.LayersPanel(f, {
+        x = LX, y = -12, w = EDIT_W - 2 * LX, h = CONTENT_H - 24, noun = "cast bar", title = "Your cast bar",
+        owner = function() return AC.CastBar and AC.CastBar.frame and AC.CastBar or nil end,
+        rect = function(bar, l) return AV.BarBackingRect(l, bar.frame:GetWidth() or 0, bar.frame:GetHeight() or 0) end,
+        redraw = function(bar) AV.ApplyBarBacking(bar, D().backing) end,
         get = function() return D().backing end,
         set = function(b) D().backing = b end,
-        changed = Changed,
+        changed = function() AV.FixBarBacking(D().backing); Changed() end,
         vertical = function() return D().orientation == "VERTICAL" end,
+        padMin = AV.BAR_BACKING_PAD_MIN, padMax = AV.BAR_BACKING_PAD_MAX, padDefault = AV.BAR_BACKING_PAD_DEFAULT,
     })
 end
 
--- The "Stage textures" part: a picture for each empowered stage, drawn
--- over that stage's part of the fill. One designer edits the stage chosen
--- at the top.
+-- A picture for each empowered stage (on the Casting tab), drawn over that
+-- stage's part of the fill. One row edits the stage chosen above it.
 function Tab:BuildStageArt(f)
-    local panel = CreateFrame("Frame", nil, f)
-    panel:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -40)
-    panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
-    self.stageArtPanel = panel
     self.stageSel = 1
-    self.stageSeg = C(UI.Segment(panel, STAGE_CHOICES, function() return Tab.stageSel end, function(v)
+    UI.Section(f, "Stage pictures", RX, -240, RIGHT_W)
+    self.stageSeg = C(UI.Segment(f, STAGE_CHOICES, function() return Tab.stageSel end, function(v)
         Tab.stageSel = v
         Tab.stageArtDesigner:Load()
-        Tab:SyncStageArt()
+        self.stageSeg:Refresh()
     end, 70))
-    UI.Row(panel, -4, "Stage", self.stageSeg, LX, 80)
-    UI.Tooltip(self.stageSeg, "Stage", "On an empowered cast (Fire Breath, Eternity Surge), each stage's part of the bar can show its own picture over its stage color. Pick the stage, then its picture below. A picture lines up from one part to the next.")
-    local preview = UI.At(UI.Button(panel, 110, 22, "Preview"), panel, LX + 80 + 4 * 72 + 12, -4)
-    preview:SetScript("OnClick", function()
-        if AC.CastBar.frame then AC.CastBar:PreviewCast(3, false, true) end
-    end)
-    UI.Tooltip(preview, "Preview", "Plays a 3 second sample empowered cast on your bar, with its saved settings.")
-    self.stageArtPreview = preview
+    UI.At(self.stageSeg, f, RX, -266)
+    UI.Tooltip(self.stageSeg, "Stage", "Each stage's part of the bar can show its own picture over its stage color. Pick the stage, then its picture. A picture lines up from one part to the next.")
     local function Key() return "stageArt" .. (Tab.stageSel or 1) end
-    self.stageArtDesigner = AV.UI.ArtDesigner(panel, {
+    self.stageArtDesigner = ArtRow(f, {
+        rowX = RX, rowY = -294, rowW = math.min(RIGHT_W, 340), title = "Stage picture",
+        forWhat = function() return "stage " .. (Tab.stageSel or 1) end,
         get = function() return D()[Key()] end,
         set = function(a) D()[Key()] = a end,
-        changed = Changed,
-        defaults = function() return AV.CreateDefaultArtLayerConfig() end,
-        target = function()
-            local d = D()
-            return { name = "Cast Bar", width = d.width, height = d.height, bar = true }
-        end,
-        x = LX, y = -34, w = PAGE_W - 2 * LX, h = CONTENT_H - 82,
-        columns = 5, rows = 2,
-        look = true, blends = ART_BLENDS, defaultBlend = "BLEND",
-        forgetOnRemove = true,
         note = "Drawn over this stage's part of the fill, on its stage color. The picture is spread over the whole bar, so each stage shows its own stretch of it.",
     })
 end
 
--- Shows the chosen stage in the Stage buttons.
-function Tab:SyncStageArt()
-    if self.stageSeg then self.stageSeg:Refresh() end
-end
-
--- Redraws the Frame & Fill sub-tab, showing the part chosen at its top.
+-- Redraws the frame, the backing and the art rows.
 function Tab:SyncArt()
-    self.artChooser:Refresh()
-    self.framePanel:SetShown(self.artPart == "frame")
-    self.fillArtDesigner:SetShown(self.artPart == "fill")
-    self.artDesigner:SetShown(self.artPart == "background")
-    self.bgColorRow:SetShown(self.artPart == "background")
-    if self.stageArtPanel then self.stageArtPanel:SetShown(self.artPart == "stages") end
-    if self.backingPanel then
-        self.backingPanel:SetShown(self.artPart == "backing")
-        self.backingPanel:Sync()
-    end
-    self:SyncStageArt()
-    if self.stageArtDesigner then self.stageArtDesigner:Sync() end
     self.framePicker:Sync()
+    if self.sub == Tab.SUB.layers then self.layers:Sync() end
     self.fillArtDesigner:Sync()
     self.artDesigner:Sync()
+    self.stageArtDesigner:Sync()
 end
 
 --------------------------------------------------------------------------
@@ -1402,22 +1428,25 @@ end
 --------------------------------------------------------------------------
 
 function Tab:BuildShowWhen(f)
-    self.showWhen = AV.BuildShowWhen(f, LX, -14, { getCfg = D, changed = function() Changed() end, width = PAGE_W - 2 * LX, noun = "bar" })
+    self.showWhen = AV.BuildShowWhen(f, LX, -14, { getCfg = D, changed = function() Changed() end, width = EDIT_W - 2 * LX, noun = "bar",
+        -- A spec tick decides which bar the spec uses.
+        specPick = {
+            note = "Each spec uses one cast bar. Tick a spec to use this bar there, in place of the one it has. Unticked, it has no cast bar until you tick it on another.",
+            get = function(id) return Ap().UseOf(id) == Tab.EditedBar() end,
+            set = function(id, on)
+                if Tab.dirty then Tab:ApplyLive() end
+                Ap().Assign(id, on and Tab.EditedBar() or "none")
+                AC.BarsChanged()
+            end,
+        } })
     C(self.showWhen)
 end
 
 --------------------------------------------------------------------------
--- Appearance row
--- Picks which appearance the tabs below edit: Default (shared by every
--- character on the account) or one of this character's specs. Copy
--- from... puts any saved appearance on the account, or a built-in
--- preset, into the draft; Import... and Export... read and write a text
--- string. Use Default instead removes a spec's own appearance (it asks
--- first). Switching appearances with edits not applied asks first.
+-- The list of appearances
+-- Default (shared by every character on the account), then this
+-- character's own bars. Which spec uses which is ticked under Visibility.
 --------------------------------------------------------------------------
-
-local DIALOG_SWITCH = "NYXSTUDIO_CASTBAR_SWITCH_APPEARANCE"
-local DIALOG_USE_DEFAULT = "NYXSTUDIO_CASTBAR_USE_DEFAULT"
 
 -- Shows a confirmation; fn runs when the player accepts. Without the
 -- game's pop-up functions it runs at once.
@@ -1454,28 +1483,35 @@ function Tab._AcceptConfirm()
     if run then run() end
 end
 
--- Returns a spec's name with its icon for menus.
-local function SpecLabel(spec)
-    if spec.icon then return ("|T%s:14:14:0:0|t %s"):format(tostring(spec.icon), spec.name) end
-    return spec.name
-end
-
--- Returns the Appearance menu: Default, then this character's specs.
+-- Returns the list's bars: Default, then this character's own.
 local function AppearanceChoices()
-    local list = { { value = "default", text = "Default (all characters)" } }
-    for _, spec in ipairs(Ap().CharEntry().specs or {}) do
-        local own = Ap().HasOwn(spec.id)
-        list[#list + 1] = { value = "spec:" .. spec.id, text = SpecLabel(spec) .. (own and "" or "  |cff888888uses Default|r") }
+    local list = { { value = "default", text = "Default" } }
+    for _, id in ipairs(Ap().BarIDs()) do
+        list[#list + 1] = { value = "spec:" .. id, text = Ap().BarName(id) }
     end
     return list
 end
 
--- Returns the spec ID of an appearance key, or nil for Default.
+-- Returns the bar id of an appearance key, or nil for Default.
 local function KeySpec(key)
     return type(key) == "string" and tonumber(key:match("^spec:(%d+)$")) or nil
 end
 
--- Edits another appearance, asking first when the draft has edits.
+-- Returns the bar being edited, as Ap.Assign takes it: an id or "default".
+function Tab.EditedBar()
+    return KeySpec(Tab.editKey) or "default"
+end
+
+-- Returns the icons (or, with none, the names) of the specs using a bar.
+local function UserIcons(what)
+    local out = {}
+    for _, spec in ipairs(Ap().UsersOf(what)) do
+        out[#out + 1] = spec.icon and ("|T%s:14:14:0:0|t"):format(tostring(spec.icon)) or spec.name
+    end
+    return table.concat(out, " ")
+end
+
+-- Edits another appearance. A change not written yet is written first.
 function Tab:SelectAppearance(key)
     if key == self.editKey then return end
     local function switch()
@@ -1485,18 +1521,16 @@ function Tab:SelectAppearance(key)
         self:ResetDraft()
         self:RefreshAll()
     end
-    if self.dirty then
-        Confirm(DIALOG_SWITCH, "Your changes to this appearance are not saved yet. Switch and lose them?", "Switch", switch)
-    else
-        switch()
-    end
+    AV.ArtWindow:Close(true)
+    if self.dirty then self:ApplyLive() end
+    switch()
 end
 
--- The Load a preset... choice that opens the window for deleting saved
+-- The Presets... choice that opens the window for deleting saved
 -- presets.
 local DELETE_PRESETS = "DELETE_PRESETS"
 
--- Returns the Load a preset... menu: the player's saved presets, every
+-- Returns the presets for Presets...: the player's saved presets, every
 -- appearance on the account and the built-in presets, each labeled with
 -- where it comes from; then, when there are saved presets, the choice
 -- that opens the window for deleting them.
@@ -1504,7 +1538,7 @@ local function CopyChoices()
     local list = {}
     local saved = false
     for _, item in ipairs(Ap().ListAll()) do
-        local where = item.group == "Shared" and "" or ("|cff888888" .. item.group .. ":|r ")
+        local where = item.group == "Shared" and "" or (item.group:find("|c", 1, true) and (item.group .. ": ") or ("|cff888888" .. item.group .. ":|r "))
         local text = where .. (item.icon and ("|T" .. tostring(item.icon) .. ":14:14:0:0|t ") or "") .. item.text
         list[#list + 1] = { value = item, text = text }
         if item.group == Ap().NAMED_GROUP then saved = true end
@@ -1514,7 +1548,7 @@ local function CopyChoices()
     return list
 end
 
--- Puts a Load a preset... choice into the draft, or opens the window for
+-- Puts a preset into the draft, or opens the window for
 -- deleting saved presets.
 function Tab:CopyFrom(item)
     if item == DELETE_PRESETS then
@@ -1536,19 +1570,23 @@ function Tab:CopyFrom(item)
     end
 end
 
--- Remembers which of the player's presets the editor came from (name, or
--- nil), so Update Preset can save over it; shows Update Preset.
-function Tab:SetLoadedPreset(name)
-    self.loadedPreset = name
-    self:SyncUpdatePreset()
+-- Asks, then puts a preset on the appearance being edited: it replaces the
+-- one there and there is no Undo (December 24, 2026).
+function Tab:AskCopyFrom(item)
+    if type(item) ~= "table" then return self:CopyFrom(item) end
+    local specID = KeySpec(self.editKey)
+    local onto = specID and ("the cast bar \"" .. Ap().BarName(specID) .. "\"") or "the Default cast bar, on every character and spec using it"
+    AV.UI.Confirm("NYXSTUDIO_CASTBAR_REPLACE", ("Put \"%s\" on %s? The appearance there now is replaced. Save it as a preset first to keep it."):format(
+        item.text or "this preset", onto), "Replace it", function() Tab:CopyFrom(item) end)
 end
 
--- Shows Update Preset while a preset of the player's is loaded and still
--- saved.
-function Tab:SyncUpdatePreset()
-    if not self.applyBar then return end
-    local name = self.loadedPreset
-    self.applyBar:SetUpdateShown(name ~= nil and Ap().GetNamed(name) ~= nil, name)
+-- Remembers which of the player's presets the editor came from (name, or
+-- nil), so Presets..., Update can save over it.
+function Tab:SetLoadedPreset(name)
+    self.loadedPreset = name
+    -- A bar takes the name of the player's preset put on it.
+    local id = KeySpec(self.editKey)
+    if name and id then Ap().SetBarName(id, name) end
 end
 
 -- Saves the draft over the loaded preset of the player's.
@@ -1564,7 +1602,7 @@ end
 -- Names and saved presets
 -- The shared name window (AV.UI.NamePrompt) asks for the name. Save as
 -- New Preset keeps the draft's look under
--- the typed name (Appearances.lua), where Load a preset... offers it to
+-- the typed name (Appearances.lua), where Presets... offers it to
 -- every character; a name already in use asks before it is replaced.
 -- Delete a saved preset... lists them with a Delete button that asks
 -- first.
@@ -1579,7 +1617,7 @@ function Tab:SaveAsPreset(name)
     if not self.draft then return end
     local function save()
         local saved = Ap().SaveNamed(name, AV.SnapshotLook("castbar", Tab.draft))
-        if saved then NS.Print("saved the cast bar preset \"" .. saved .. "\". Find it under Load a preset...") end
+        if saved then NS.Print("saved the cast bar preset \"" .. saved .. "\". Find it under Presets...") end
         if saved then Tab.loadedPreset = saved end
         Tab:RefreshAll()
     end
@@ -1594,7 +1632,7 @@ end
 function Tab:AskSaveAsPreset()
     AV.UI.NamePrompt:Open({
         title = "Save as new preset", text = "",
-        note = "Keeps the cast bar in the editor under this name, for any character to load from Load a preset... Where the bar sits is not part of it.",
+        note = "Keeps the cast bar in the editor under this name, for any character to use from Presets... Where the bar sits is not part of it.",
         onSave = function(name) Tab:SaveAsPreset(name) end,
     })
 end
@@ -1627,8 +1665,6 @@ function Tab:OpenDeletePresets()
                 Ap().DeleteNamed(name)
                 f.chosen = nil
                 Tab:SyncDeletePresets()
-                -- Update Preset goes when its preset is deleted.
-                Tab:SyncUpdatePreset()
             end)
         end)
         f.delete = delete
@@ -1685,7 +1721,7 @@ function Tab:OpenImport()
     local f = self:StringWindow()
     f:SetTitle("Import cast bar appearance")
     f.box:SetText("")
-    f.note:SetText("Paste a NyxStudio cast bar string, then click Import. It shows on your bar at once; Undo changes takes it back off.")
+    f.note:SetText("Paste a NyxStudio cast bar string, then click Import. It replaces the appearance you are editing. Save that as a preset first to keep it.")
     f.note:SetTextColor(unpack(UI.MUTED))
     f.go:Show()
     f:Show()
@@ -1709,68 +1745,97 @@ function Tab:ImportFromBox()
     end
 end
 
--- Builds the Appearance row under the heading.
-function Tab:BuildAppearanceRow(page)
-    local lbl = UI.At(UI.Text(page, "Appearance", nil, UI.GOLD), page, 0, APPEARANCE_Y - 4)
-    local pick = UI.Dropdown(page, 174, AppearanceChoices, function() return Tab.editKey end,
-        function(v) Tab:SelectAppearance(v) end)
-    pick:SetPoint("LEFT", lbl, "RIGHT", 10, 0)
-    UI.Tooltip(pick, "Appearance", "Which appearance the tabs below change. Default is shared by every character on your account. A spec can have its own appearance; the bar switches to it whenever you are in that spec. Changing a spec that uses Default gives that spec its own appearance. Where the bar sits is the same for every appearance.")
-    self.appearancePick = pick
-
-    local copy = UI.Dropdown(page, 150, CopyChoices, function() return nil end, function(item) Tab:CopyFrom(item) end, { maxRows = 14, menuWidth = 240 })
-    copy:SetPoint("LEFT", pick, "RIGHT", 8, 0)
-    function copy:Refresh() self.text:SetText("Load a preset...") end
-    copy:Refresh()
-    UI.Tooltip(copy, "Load a preset", "Puts a saved cast bar into the editor: one of your presets, Default, any spec's appearance on any of your characters, or a built-in preset. It shows on your bar at once (Undo changes takes it back), and the copy is its own from then on.")
-    self.copyFrom = copy
-
-    local imp = UI.Button(page, 64, 20, "Import...")
-    imp:SetPoint("LEFT", copy, "RIGHT", 6, 0)
-    imp:SetScript("OnClick", function() Tab:OpenImport() end)
-    UI.Tooltip(imp, "Import", "Paste a cast bar string someone shared. It shows on your bar at once; Undo changes takes it back off.")
-    local exp = UI.Button(page, 64, 20, "Export...")
-    exp:SetPoint("LEFT", imp, "RIGHT", 6, 0)
-    exp:SetScript("OnClick", function() Tab:OpenExport() end)
-    UI.Tooltip(exp, "Export", "Makes a text string of the appearance in the editor, to share or keep.")
-    self.importButton, self.exportButton = imp, exp
-
-    local useDefault = UI.Button(page, 128, 20, "Use Default instead")
-    useDefault:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, APPEARANCE_Y)
-    useDefault:SetScript("OnClick", function()
-        local specID = KeySpec(Tab.editKey)
-        if not specID then return end
-        Confirm(DIALOG_USE_DEFAULT, "Remove this spec's own appearance? It will use Default again. This can't be undone.", "Use Default", function()
-            Ap().UseDefault(specID)
-            Tab.dirty = false
-            Tab:ResetDraft()
-            Tab:RefreshAll()
-        end)
+-- Builds the list on the left.
+function Tab:BuildList(page)
+    local list = UI.At(UI.Panel(page, LIST_W, PAGE_H - 34), page, 0, -34)
+    UI.At(UI.Text(list, "Cast bars", "GameFontNormal"), list, 10, -10)
+    self.list, self.listRows = list, {}
+    self.appearanceNote = UI.Text(list, "", nil, UI.MUTED, LIST_W - 20)
+    self.appearanceNote:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 10, 92)
+    -- + New: a bar for the spec being played. The one it had stays listed.
+    local new = UI.Button(list, 64, 20, "+ New", true)
+    new:SetPoint("TOPRIGHT", list, "TOPRIGHT", -8, -6)
+    new:SetScript("OnClick", function()
+        if Tab.dirty then Tab:ApplyLive() end
+        local n, taken = 1, {}
+        for _, id in ipairs(Ap().BarIDs()) do taken[Ap().BarName(id)] = true end
+        while taken["Cast bar " .. n] do n = n + 1 end
+        local id = Ap().AddBar(AV.SnapshotLook("castbar", AC.CreateDefaultCastBarConfig()), "Cast bar " .. n)
+        local spec = Ap().CurrentSpecID()
+        if spec then Ap().Assign(spec, id) end
+        Tab.editKey, Tab.loadedPreset = "spec:" .. id, nil
+        AC.BarsChanged()
     end)
-    UI.Tooltip(useDefault, "Use Default instead", "Removes this spec's own appearance, so the spec uses Default again. Asks first.")
-    self.useDefaultButton = useDefault
-
-    self.appearanceNote = UI.Text(page, "", nil, UI.MUTED)
-    self.appearanceNote:SetPoint("LEFT", exp, "RIGHT", 10, 0)
-    self.appearanceNote:SetJustifyH("LEFT")
-    self.appearanceNote:SetWordWrap(false)
+    UI.Tooltip(new, "New cast bar", "Makes a cast bar and uses it on the spec you're playing. The one it had stays in the list.")
+    self.newButton = new
+    local here = UI.Button(list, LIST_W - 16, 22, "Use on my spec")
+    here:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 60)
+    here:SetScript("OnClick", function()
+        local spec = Ap().CurrentSpecID()
+        if not spec then return end
+        if Tab.dirty then Tab:ApplyLive() end
+        Ap().Assign(spec, Tab.EditedBar())
+        AC.BarsChanged()
+    end)
+    UI.Tooltip(here, "Use on my spec", "Uses this bar on the spec you're playing, in place of the one it has. The same as ticking the spec under Visibility.")
+    self.useHereButton = here
+    local rename = UI.Button(list, LIST_W - 16, 22, "Rename...")
+    rename:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 34)
+    rename:SetScript("OnClick", function()
+        local id = KeySpec(Tab.editKey)
+        if not id then return end
+        AV.UI.NamePrompt:Open({
+            title = "Rename cast bar", text = Ap().BarName(id), note = "The name in this list.",
+            onSave = function(name) Ap().SetBarName(id, name); Tab:RefreshAll() end,
+        })
+    end)
+    self.renameButton = rename
+    local del = UI.Button(list, LIST_W - 16, 22, "Delete cast bar...")
+    del:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 8)
+    del:SetScript("OnClick", function()
+        local key = Tab.editKey or "default"
+        Confirm("NYXSTUDIO_CASTBAR_DELETE", AC.DeleteQuestion(key), "Delete", function() AC.DeleteBar(key) end)
+    end)
+    UI.Tooltip(del, "Delete cast bar", "Deletes the bar picked in the list. Default is only taken off this character. Asks first.")
+    self.deleteButton = del
 end
 
--- Redraws the Appearance row for the appearance being edited.
+-- Returns a spec's name.
+function Tab.SpecNameOf(specID)
+    local name = GetSpecializationInfoByID and select(2, GetSpecializationInfoByID(specID))
+    return name or "this spec"
+end
+
+-- Redraws the list for the appearance being edited.
 function Tab:SyncAppearance()
-    if not self.appearancePick then return end
-    self.appearancePick:Refresh()
-    local specID = KeySpec(self.editKey)
-    local own = specID and Ap().HasOwn(specID)
-    self.useDefaultButton:SetShown(own and true or false)
-    local note
-    if not specID then
-        note = ("Shared: %d specs"):format(Ap().CountUsingDefault())
-    elseif own then
-        note = "Spec's own"
-    else
-        note = "Uses Default"
+    if not self.list then return end
+    local choices = AppearanceChoices()
+    for i, c in ipairs(choices) do
+        local row = self.listRows[i]
+        if not row then
+            row = UI.ListRow(self.list, LIST_W - 16, 26)
+            row:SetPoint("TOPLEFT", self.list, "TOPLEFT", 8, -32 - (i - 1) * 28)
+            self.listRows[i] = row
+        end
+        local users = UserIcons(KeySpec(c.value) or "default")
+        row.value = c.value
+        row:SetData(c.text, users ~= "" and users or KeySpec(c.value) and "not used" or "shared")
+        row:SetSelected(c.value == self.editKey)
+        row:SetScript("OnClick", function() Tab:SelectAppearance(c.value) end)
+        row:Show()
     end
+    for i = #choices + 1, #self.listRows do self.listRows[i]:Hide() end
+    local id, now = KeySpec(self.editKey), Ap().CurrentSpecID()
+    local onScreen = now == nil or Ap().UseOf(now) == Tab.EditedBar()
+    local note = id and "This bar is only on this character." or "Shared: a change here shows on every character using Default."
+    if not onScreen then
+        local use = Ap().UseOf(now)
+        note = ("|cffffd133Not on screen now.|r You're playing %s, which uses %s."):format(Tab.SpecNameOf(now),
+            use == "none" and "no cast bar" or use == "default" and "Default" or ("\"" .. Ap().BarName(use) .. "\""))
+    end
+    self.useHereButton:SetShown(not onScreen)
+    self.renameButton:SetShown(id ~= nil)
+    self.deleteButton:SetShown(id ~= nil or #Ap().UsersOf("default") > 0)
     self.appearanceNote:SetText(note)
 end
 
@@ -1779,8 +1844,75 @@ end
 --------------------------------------------------------------------------
 
 -- Redraws every control and display from the draft.
+--------------------------------------------------------------------------
+-- Animated fill shape and companion background (December 14, 2026, as
+-- on Resource Bars): a Nyx animated fill as the fill texture brings its
+-- Nyx background, and the bar keeps the fill's 16:1 shape unless the
+-- player chose to size it freely.
+--------------------------------------------------------------------------
+
+-- Returns true when the fill texture or background is an animated fill.
+function Tab:UsesAnimatedFill()
+    return AV.UsesAnimatedArt(self.draft, { "fillArt", "artLayer" })
+end
+
+-- Puts the fill texture's companion background in, unless the bar has a
+-- background picture of its own.
+function Tab:CompanionBackground()
+    local d = self.draft
+    local new = d and AV.CompanionBack(d.fillArt, d.artLayer)
+    if not new then return false end
+    d.artLayer = new
+    if self.artDesigner and self.artDesigner.controls then UI.Refresh(self.artDesigner.controls) end
+    return true
+end
+
+-- After the fill texture or background changed: a first animated fill
+-- gives the bar the 16:1 shape (keeping its length).
+function Tab:AnimShapeAfterArt(was)
+    local d = self.draft
+    if not d or was or not self:UsesAnimatedFill() then return end
+    if not d.animShapeFree and not AV.HasAnimShape(d) then AV.FitAnimShape(d) end
+    self:SyncAnimShape()
+end
+
+-- Keeps the size panel's ratio lock in step with the draft.
+function Tab:SyncAnimShape()
+    local st, d = self.sizePanel, self.draft
+    if not (st and d) then return end
+    if self:UsesAnimatedFill() and not d.animShapeFree then
+        st.ratio = AV.AnimLockRatio(d)
+        self.animRatioOn = true
+    elseif self.animRatioOn then
+        st.ratio = nil
+        self.animRatioOn = nil
+    end
+    if st.keepShape then st.keepShape:Refresh() end
+end
+
+-- "Lock the ratio" with an animated fill: ticking brings back the 16:1
+-- shape; unticking asks first. Returns true when it took over.
+function Tab:AnimShapeLock(on, st)
+    local d = self.draft
+    if not (d and self:UsesAnimatedFill()) then return false end
+    if on then
+        d.animShapeFree = nil
+        if not AV.HasAnimShape(d) then AV.FitAnimShape(d) end
+        Changed()
+        return true
+    end
+    AV.UI.Confirm("NYXSTUDIO_ANIM_SHAPE", AV.ANIM_SHAPE_QUESTION, "Size freely", function()
+        local dd = Tab.draft
+        if not dd then return end
+        dd.animShapeFree = true
+        Changed()
+    end)
+    return true
+end
+
 function Tab:RefreshAll()
     if not self.page or not self.draft then return end
+    self:SyncAnimShape()
     UI.Refresh(self.controls)
     if self.hideBlizzard then self.hideBlizzard:Refresh() end
     if self.appliesTo then self.appliesTo:Refresh() end
@@ -1790,10 +1922,9 @@ function Tab:RefreshAll()
     self:SyncModel()
     self:SyncArt()
     self:SyncAppearance()
-    self:SyncUpdatePreset()
     self:SyncInstant()
     self:DrawPreview()
-    if self.previewButton then self.previewButton:SetEnabled(AC.CastBar.frame ~= nil) end
+    if self.previewButton then self.previewButton:SetEnabled(AC.CastBar.frame ~= nil and not AC.IsDeleted()) end
 end
 
 -- Shows sub-tab i.
@@ -1801,6 +1932,7 @@ function Tab:ShowSub(i)
     self.sub = i
     for j, frame in ipairs(self.subFrames) do frame:SetShown(j == i) end
     UI.CloseMenu()
+    if i == Tab.SUB.layers and D() then self.layers:Sync() end
 end
 
 -- Creates the page.
@@ -1809,57 +1941,45 @@ function Tab:Build(page)
     self.controls = {}
     self:ResetDraft()
 
-    local heading = UI.Heading(page, "Cast Bar", "One player cast bar.")
+    local heading = UI.Heading(page, "Cast Bar", "Your own casts.")
     -- The look being edited: Default is every character's; a spec's own
     -- look is that spec's on this character.
     self.appliesTo = AV.UI.AppliesTo(page, heading, function()
-        local key = Tab.editKey or "default"
-        local specID = tonumber(tostring(key):match("^spec:(%d+)$"))
-        if not specID then return "all your characters" end
-        local name = GetSpecializationInfoByID and select(2, GetSpecializationInfoByID(specID))
-        return (name or "this spec") .. " on this character"
+        local id = KeySpec(Tab.editKey)
+        if not id then return "all your characters" end
+        local names = {}
+        for _, spec in ipairs(Ap().UsersOf(id)) do names[#names + 1] = spec.name end
+        return (#names > 0 and table.concat(names, ", ") or "no spec yet") .. " on " .. AV.MyLabel()
     end)
-    self.appliesTo.limit = function() return Tab.presetButtons and Tab.presetButtons.dev end
-    local on = C(UI.At(UI.Check(page, "Shown", Access("enabled")), page, PAGE_W - 220, -4))
+    local on = C(UI.At(UI.Check(page, "Shown", Access("enabled")), page, EDIT_X, TOP_Y))
     UI.Tooltip(on, "Shown", "Shows your casts on this bar. Acts at once.")
     -- Hide Blizzard's: for the whole character, so it is saved in AC.db,
     -- not in the appearance being edited.
     local hide = UI.At(UI.Check(page, "Hide Blizzard's", function() return AC.HidesBlizzard() end,
-        function(v) AC.SetHideBlizzard(v) end), page, PAGE_W - 345, -4)
+        function(v) AC.SetHideBlizzard(v) end), page, EDIT_X + 90, TOP_Y)
     UI.Tooltip(hide, "Hide Blizzard's", "Hides the game's own player cast bar for this character while this bar is shown, so only one shows. Untick to bring it back from your next cast. Acts at once.")
     self.hideBlizzard = hide
     local test = UI.Button(page, 150, 22, "Preview a cast")
-    test:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, -2)
+    test:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, TOP_Y + 2)
     test:SetScript("OnClick", function()
         if AC.CastBar.frame then AC.CastBar:PreviewCast(3) end
     end)
     UI.Tooltip(test, "Preview a cast", "Plays a 3 second sample cast on your bar, with its saved settings.")
     self.previewButton = test
 
-    -- The developer save button (developer mode only) sits left of Hide
-    -- Blizzard's.
-    -- Built-in presets are offered under Copy from..., so the "Load a
-    -- preset..." menu is not shown.
+    -- Its developer save buttons are in Presets... below.
     self.presetButtons = AV.UI.PresetButtons(page, {
         tool = "castbar",
         onLoad = function(p) Tab:LoadLook(p.look) end,
         snapshot = function() return Tab.draft and AV.SnapshotLook("castbar", Tab.draft) end,
     })
-    self.presetButtons.load:Hide()
-    self.presetButtons.load.Show = function() end
-    self.presetButtons.load.SetShown = function() end
-    self:BuildAppearanceRow(page)
-    -- The developer save button sits on the Appearance row, left of Use
-    -- Default instead, so the heading row keeps room for Applies to.
-    self.presetButtons.dev:ClearAllPoints()
-    self.presetButtons.dev:SetPoint("RIGHT", self.useDefaultButton, "LEFT", -8, 0)
-
+    self:BuildList(page)
     self:BuildPreview(page)
 
-    local panel = UI.At(UI.Panel(page, PAGE_W, CONTENT_H), page, 0, CONTENT_Y)
+    local panel = UI.At(UI.Panel(page, EDIT_W, CONTENT_H), page, EDIT_X, CONTENT_Y)
     self.panel = panel
     self.subFrames = {}
-    local builders = { "BuildPlace", "BuildColors", "BuildIcon", "BuildText", "BuildArt", "BuildModel", "BuildShowWhen", "BuildCasting", "BuildInstant" }
+    local builders = { "BuildPlace", "BuildFill", "BuildFrames", "BuildLayers", "BuildIcon", "BuildText", "BuildModel", "BuildCasting", "BuildInstant", "BuildShowWhen" }
     for i, fn in ipairs(builders) do
         local f = CreateFrame("Frame", nil, panel)
         f:SetAllPoints(panel)
@@ -1867,20 +1987,21 @@ function Tab:Build(page)
         self.subFrames[i] = f
         self[fn](self, f)
     end
-    self.subTabs = UI.At(UI.SubTabs(page, SUB_TABS, function(i) Tab:ShowSub(i) end, SUB_TAB_WIDTHS), page, 0, SUBTABS_Y)
+    self.subTabs = UI.At(UI.SubTabs(page, SUB_TABS, function(i) Tab:ShowSub(i) end, SUB_TAB_WIDTHS), page, EDIT_X, SUBTABS_Y)
 
-    -- The save bar: Revert, Save Changes, Save as New Preset.
-    local bar = UI.ApplyBar(page, PAGE_W, "Changes show at once; Save also reloads a model.",
-        function() Tab:Apply() end, function() Tab:Revert() end, function() Tab:AskSaveAsPreset() end,
-        function() Tab:UpdateLoadedPreset() end)
-    bar:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", 0, 0)
-    UI.Tooltip(bar.saveAs, "Save as New Preset", "Keeps the cast bar in the editor under a name you choose, to load later on any character. It does not change your bar.")
-    -- Changes show at once; Save stays, to load a 3D model again.
-    bar:SetInstant(true)
-    UI.Tooltip(bar.apply, "Save", "Changes already show at once. Save also loads the bar's 3D model again a few times, for a model that does not show, and makes this the point Undo changes goes back to.")
-    UI.Tooltip(bar.revert, "Undo changes", "Puts the cast bar back as it was at your last Save, or when you first edited this appearance this session. Closing the window does not change that. Where the bar sits stays.")
-    UI.Tooltip(bar.update, "Update Preset", "Saves the cast bar in the editor over the preset of yours you loaded or saved last, instead of making a second copy. It does not change your bar.")
-    self.applyBar = bar
+    self.presetsMenu = AV.UI.PresetsMenu(page, {
+        buttons = self.presetButtons,
+        saveAs = function() Tab:AskSaveAsPreset() end,
+        update = function() Tab:UpdateLoadedPreset() end,
+        loaded = function() local n = Tab.loadedPreset; return n and Ap().GetNamed(n) ~= nil and n or nil end,
+        import = function() Tab:OpenImport() end,
+        export = function() Tab:OpenExport() end,
+        choices = CopyChoices,
+        pick = function(item) Tab:AskCopyFrom(item) end,
+    })
+    self.presetsMenu:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", 0, 2)
+    self.saveNote = UI.Text(page, "Changes save as you go.", nil, UI.MUTED)
+    self.saveNote:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", EDIT_X, 6)
 
     self.subTabs:Select(1)
     self:RefreshAll()
@@ -1892,6 +2013,7 @@ end
 function Tab:OnShow()
     if not self.dirty then
         self.editKey = Ap().ActiveKey()
+        self.shownSpec = Ap().CurrentSpecID()
         self:ResetDraft(true)
     end
     self:RefreshAll()
@@ -1907,6 +2029,8 @@ AC.onMoved = function(cfg)
     local d = Tab.draft
     if not d then return end
     d.point, d.relativePoint, d.x, d.y, d.xFrac, d.yFrac = cfg.point, cfg.relativePoint, cfg.x, cfg.y, cfg.xFrac, cfg.yFrac
+    -- The draft's size only while it shows the appearance on screen.
+    if (Tab.editKey or "default") == Ap().ActiveKey() then d.width, d.height = cfg.width, cfg.height end
     Tab:RefreshAll()
 end
 
@@ -1922,12 +2046,31 @@ AC.onSavedChanged = function(part)
     Tab:RefreshAll()
 end
 
+-- A bar was made or deleted, or a spec was put on another one, here or in
+-- Move Mode. A deleted bar's page goes to the bar on screen.
+AC.onBarsChanged = function()
+    if not Tab.page then return end
+    local id = KeySpec(Tab.editKey)
+    if id and not Ap().HasBar(id) then Tab.editKey = Ap().ActiveKey() end
+    Tab.dirty = false
+    Tab:ResetDraft()
+    Tab:RefreshAll()
+end
+
 AC.onElvUIChanged = function() Tab:RefreshAll() end
 
 -- The active appearance changed (a spec change, or a save): the tab shows
 -- it again unless the draft has edits.
 AC.onAppearanceChanged = function()
     if not Tab.page then return end
+    -- After a spec change the page follows to the new spec's bar, so nobody
+    -- edits the spec they just left without knowing.
+    local spec = Ap().CurrentSpecID()
+    if spec ~= Tab.shownSpec then
+        Tab.shownSpec = spec
+        if Tab.dirty then Tab:ApplyLive() end
+        if not Tab.dirty then Tab.editKey = Ap().ActiveKey() end
+    end
     if not Tab.dirty then Tab:ResetDraft(true) end
     Tab:RefreshAll()
 end
@@ -1935,5 +2078,5 @@ end
 NS:RegisterTab("castbar", {
     build = function(page) Tab:Build(page) end,
     onShow = function() Tab:OnShow() end,
-    onHide = function() UI.CloseMenu() end,
+    onHide = function() UI.CloseMenu(); AV.ArtWindow:Close(true) end,
 })

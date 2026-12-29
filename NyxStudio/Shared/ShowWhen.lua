@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/ShowWhen.lua
--- Last updated: December 6, 2026 9:19pm Pacific
+-- Last updated: December 28, 2026 8:17pm Pacific
 --
 -- Visibility (the "Visibility" sub-tab): one set of rules, and one panel,
 -- for when anything a tool puts on screen shows. Every tool saves it the same way, as
@@ -129,6 +129,23 @@ end
 
 local situation = {}
 
+-- Returns the druid form in use: "BEAR", "CAT", "OTHER" (travel, moonkin
+-- and the like) or "NONE" (no form). The game's form IDs: cat 1, bear 5.
+function AV.CurrentForm()
+    local id = Ask(GetShapeshiftFormID)
+    if id == 1 then return "CAT" end
+    if id == 5 then return "BEAR" end
+    if id == nil or id == 0 then return "NONE" end
+    return "OTHER"
+end
+
+-- Returns true when the character's class has forms the Form rule names
+-- (a druid).
+function AV.HasForms()
+    local _, file = Ask(UnitClass, "player")
+    return file == "DRUID"
+end
+
 -- Returns the player's situation: combat, mounted, group, instance (a
 -- dungeon, raid or delve) and housing (inside a house or on a plot).
 -- The table is reused by every call.
@@ -139,6 +156,7 @@ function AV.ReadSituation()
     s.group = Ask(IsInGroup) == true
     local inInstance, instanceType = Ask(IsInInstance)
     s.instance = inInstance == true and (instanceType == "party" or instanceType == "raid" or instanceType == "scenario")
+    s.form = AV.CurrentForm()
     s.housing = false
     if type(C_Housing) == "table" then
         if type(C_Housing.IsInsideHouseOrPlot) == "function" then
@@ -182,8 +200,16 @@ end
 function AV.ShowWhenMet(cfg, s)
     local lo = Rules(cfg)
     if not lo then return true end
-    if not (lo.combat or lo.mounted or lo.group or lo.instance or lo.housing) then return true end
+    if not (lo.combat or lo.mounted or lo.group or lo.instance or lo.housing or lo.form) then return true end
     s = s or AV.ReadSituation()
+    -- Form (druids; December 20, 2026). A situation read elsewhere (the
+    -- Trackers' own) may not hold the form: it is read here then.
+    if lo.form then
+        local form = s.form or AV.CurrentForm()
+        if lo.form == "NONE" then
+            if form ~= "NONE" then return false end
+        elseif form ~= lo.form then return false end
+    end
     if lo.combat == "IN" and not s.combat then return false end
     if lo.combat == "OUT" and s.combat then return false end
     if lo.mounted == "YES" and not s.mounted then return false end
@@ -214,6 +240,7 @@ function AV.GetShowWhen(cfg, k)
     local v = lo and lo[k]
     if k == "combat" then return (v == "IN" or v == "OUT") and v or nil end
     if k == "mounted" then return (v == "YES" or v == "NO") and v or nil end
+    if k == "form" then return (v == "BEAR" or v == "CAT" or v == "NONE") and v or nil end
     return v == true or nil
 end
 
@@ -225,6 +252,8 @@ function AV.SetShowWhen(cfg, k, v)
         v = (v == "IN" or v == "OUT") and v or nil
     elseif k == "mounted" then
         v = (v == "YES" or v == "NO") and v or nil
+    elseif k == "form" then
+        v = (v == "BEAR" or v == "CAT" or v == "NONE") and v or nil
     else
         v = v and true or nil
     end
@@ -261,6 +290,41 @@ function AV.SetShowWhenPicked(cfg, k, id, on, all)
     if not next(cfg.loadOn) then cfg.loadOn = nil end
 end
 
+-- Returns true when a hero talent tree can be used by one of the specs
+-- it loads on (every spec while none is picked). trees and specs are
+-- AV.ClassHeroTrees() and AV.ClassSpecs().
+function AV.HeroTreeUsable(cfg, tree, specs)
+    if type(tree) ~= "table" or type(tree.specs) ~= "table" then return true end
+    for _, sp in ipairs(specs or {}) do
+        if tree.specs[sp.id] and AV.ShowWhenPicked(cfg, "specs", sp.id) then return true end
+    end
+    return false
+end
+
+-- Returns the hero talent trees usable by the specs it loads on.
+function AV.UsableHeroTrees(cfg, trees, specs)
+    local out = {}
+    for _, t in ipairs(trees or {}) do
+        if AV.HeroTreeUsable(cfg, t, specs) then out[#out + 1] = t end
+    end
+    return out
+end
+
+-- Drops picked hero talents no picked spec can use. When the usable ones
+-- are then all picked, or none, the hero part is cleared.
+function AV.PruneHeroPicks(cfg, trees, specs)
+    local lo = Rules(cfg)
+    local part = lo and lo.hero
+    if type(part) ~= "table" then return end
+    local usable = AV.UsableHeroTrees(cfg, trees, specs)
+    local keep, every = {}, true
+    for _, t in ipairs(usable) do
+        if part[t.id] then keep[t.id] = true else every = false end
+    end
+    lo.hero = (not every and next(keep)) and keep or nil
+    if not next(lo) then cfg.loadOn = nil end
+end
+
 -- Returns a short line saying what its rules are, for lists and notes:
 -- "Always" when it has none.
 function AV.ShowWhenSummary(cfg)
@@ -271,6 +335,8 @@ function AV.ShowWhenSummary(cfg)
     if type(lo.hero) == "table" and next(lo.hero) then bits[#bits + 1] = "some hero talents" end
     if lo.combat == "IN" then bits[#bits + 1] = "in combat" elseif lo.combat == "OUT" then bits[#bits + 1] = "out of combat" end
     if lo.mounted == "YES" then bits[#bits + 1] = "mounted" elseif lo.mounted == "NO" then bits[#bits + 1] = "not mounted" end
+    if lo.form == "BEAR" then bits[#bits + 1] = "in Bear Form" elseif lo.form == "CAT" then bits[#bits + 1] = "in Cat Form"
+    elseif lo.form == "NONE" then bits[#bits + 1] = "out of forms" end
     if lo.group then bits[#bits + 1] = "in a group" end
     if lo.instance then bits[#bits + 1] = "in an instance" end
     if lo.housing then bits[#bits + 1] = "in housing" end
@@ -302,7 +368,7 @@ AV.SHOW_WHEN_EVENTS = {
     "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_MOUNT_DISPLAY_CHANGED",
     "GROUP_ROSTER_UPDATE", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
     "PLAYER_SPECIALIZATION_CHANGED", "TRAIT_CONFIG_UPDATED", "ACTIVE_COMBAT_CONFIG_CHANGED",
-    "HOUSE_PLOT_ENTERED", "HOUSE_PLOT_EXITED",
+    "HOUSE_PLOT_ENTERED", "HOUSE_PLOT_EXITED", "UPDATE_SHAPESHIFT_FORM",
 }
 
 local watcher = CreateFrame("Frame")
@@ -343,6 +409,12 @@ AV.SHOW_WHEN_COMBAT = {
     { value = "IN", text = "In combat" },
     { value = "OUT", text = "Out of combat" },
 }
+AV.SHOW_WHEN_FORM = {
+    { value = "ALWAYS", text = "Always" },
+    { value = "BEAR", text = "Bear Form" },
+    { value = "CAT", text = "Cat Form" },
+    { value = "NONE", text = "No form" },
+}
 AV.SHOW_WHEN_MOUNTED = {
     { value = "ALWAYS", text = "Always" },
     { value = "YES", text = "Mounted" },
@@ -361,9 +433,11 @@ function AV.BuildShowWhen(parent, x, y, opts)
     box:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
     box:SetSize(width, 200)
     box.controls = {}
+    -- The panel redraws before the owner's update runs, so its ticks
+    -- show the change even if that update fails.
     local function changed()
-        if opts.changed then opts.changed() end
         box:Refresh()
+        if opts.changed then opts.changed() end
     end
     local function cfg() return opts.getCfg and opts.getCfg() end
 
@@ -376,13 +450,29 @@ function AV.BuildShowWhen(parent, x, y, opts)
         box.heroLabel = UI.Text(box, "Hero talents", nil, UI.LABEL)
         local function Make(list, k, i)
             local listOf = function() return k == "specs" and box.specs or box.trees end
+            -- A hero talent tree none of the picked specs can use is
+            -- greyed out and unticked (December 20, 2026).
             local cb = UI.Check(box, "", function()
                 local e = listOf()[i]
-                return e ~= nil and AV.ShowWhenPicked(cfg(), k, e.id)
+                if e == nil then return false end
+                if k == "hero" and not AV.HeroTreeUsable(cfg(), e, box.specs) then return false end
+                if k == "specs" and opts.specPick then return opts.specPick.get(e.id) end
+                return AV.ShowWhenPicked(cfg(), k, e.id)
             end, function(v)
                 local c, e = cfg(), listOf()[i]
                 if not (c and e) then return end
-                AV.SetShowWhenPicked(c, k, e.id, v, listOf())
+                if k == "hero" then
+                    if not AV.HeroTreeUsable(c, e, box.specs) then return end
+                    AV.SetShowWhenPicked(c, k, e.id, v, AV.UsableHeroTrees(c, box.trees, box.specs))
+                elseif opts.specPick then
+                    -- The owner decides what a spec tick does (the Cast Bar).
+                    opts.specPick.set(e.id, v)
+                    box:Refresh()
+                    return
+                else
+                    AV.SetShowWhenPicked(c, k, e.id, v, listOf())
+                    AV.PruneHeroPicks(c, box.trees, box.specs)
+                end
                 changed()
             end)
             list[i] = cb
@@ -390,7 +480,7 @@ function AV.BuildShowWhen(parent, x, y, opts)
         end
         for i = 1, MAX_SPECS do Make(box.specChecks, "specs", i) end
         for i = 1, MAX_HERO do Make(box.heroChecks, "hero", i) end
-        box.specNote = UI.Text(box, "All ticked: it shows on every spec and hero talent. When it doesn't load, it's hidden; Move mode still shows it, shaded.", nil, UI.MUTED, width - LABEL_W)
+        box.specNote = UI.Text(box, opts.specPick and opts.specPick.note or "All ticked: it shows on every spec and hero talent. When it doesn't load, it's hidden; Move Mode still shows it, shaded.", nil, UI.MUTED, width - LABEL_W)
     end
 
     -- Combat and mounted.
@@ -418,6 +508,18 @@ function AV.BuildShowWhen(parent, x, y, opts)
         changed()
     end, 120)
 
+    -- Form: for druids only (Bear Form, Cat Form, no form).
+    box.formLabel = UI.Text(box, "Form", nil, UI.LABEL)
+    box.form = UI.Segment(box, AV.SHOW_WHEN_FORM, function()
+        return AV.GetShowWhen(cfg(), "form") or "ALWAYS"
+    end, function(v)
+        local c = cfg()
+        if not c then return end
+        AV.SetShowWhen(c, "form", v)
+        changed()
+    end, 96)
+    UI.Tooltip(box.form, "Form", "Druids: show only in Bear Form (Rage), only in Cat Form (Energy, Combo Points), or only out of forms. Always shows it in any form.")
+
     -- Only in: a group, an instance, player housing.
     box.onlyLabel = UI.Text(box, "Only in", nil, UI.LABEL)
     local function OnlyCheck(k, label)
@@ -434,7 +536,7 @@ function AV.BuildShowWhen(parent, x, y, opts)
     box.housing = OnlyCheck("housing", "Player housing")
     UI.Tooltip(box.housing, "Player housing", "Inside your house or on your plot.")
 
-    box.note = UI.Text(box, ("While this window is open the %s always %s, so you can see your changes; Move mode shows %s too."):format(noun, shows, it), nil, UI.MUTED, width - LABEL_W)
+    box.note = UI.Text(box, ("While this window is open the %s always %s, so you can see your changes; Move Mode shows %s too."):format(noun, shows, it), nil, UI.MUTED, width - LABEL_W)
 
     for _, c in ipairs(opts.combatNote and { box.mounted, box.group, box.instance, box.housing }
         or { box.combat, box.mounted, box.group, box.instance, box.housing }) do
@@ -466,6 +568,9 @@ function AV.BuildShowWhen(parent, x, y, opts)
                     cb:SetShown(e ~= nil)
                     if e then
                         cb.label:SetText(e.name)
+                        local usable = checks ~= self.heroChecks or AV.HeroTreeUsable(cfg(), e, self.specs)
+                        cb:SetEnabled(usable)
+                        cb:SetAlpha(usable and 1 or UI.DISABLED_ALPHA)
                         cb:Refresh()
                         local col, line = (i - 1) % 4, math.floor((i - 1) / 4)
                         cb:ClearAllPoints()
@@ -490,6 +595,13 @@ function AV.BuildShowWhen(parent, x, y, opts)
         rowY = rowY - 28
         Place(self.mountedLabel, self.mounted, rowY)
         rowY = rowY - 28
+        local forms = AV.HasForms() or AV.GetShowWhen(cfg(), "form") ~= nil
+        self.formLabel:SetShown(forms)
+        self.form:SetShown(forms)
+        if forms then
+            Place(self.formLabel, self.form, rowY)
+            rowY = rowY - 28
+        end
         Place(self.onlyLabel, self.group, rowY)
         self.instance:ClearAllPoints()
         self.instance:SetPoint("TOPLEFT", self, "TOPLEFT", LABEL_W + colW, rowY)

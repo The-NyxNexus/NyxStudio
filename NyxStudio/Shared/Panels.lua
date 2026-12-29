@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/Panels.lua
--- Last updated: December 6, 2026 11:49pm Pacific
+-- Last updated: December 24, 2026 3:26am Pacific
 --
 -- The standard setting panels every tool's sub-tabs are built from, so a
 -- setting looks, reads and sits the same in every tool:
@@ -54,7 +54,17 @@ function AV.PanelStack(parent, x, y, width, labelW)
     st.labelW = labelW or LABEL_W
     st.width = width
 
+    -- Items added between st:Fold and st:EndFold show only while it is
+    -- open. What is open is kept for the account, by key.
+    local fold
+    local function Folds()
+        local db = NS:GetDB()
+        db.openFolds = type(db.openFolds) == "table" and db.openFolds or {}
+        return db.openFolds
+    end
+
     local function Add(item)
+        item.fold = fold
         st.items[#st.items + 1] = item
         return item
     end
@@ -88,8 +98,33 @@ function AV.PanelStack(parent, x, y, width, labelW)
         return Add({ kind = "note", fs = fs, h = 14 * (opts.lines or 2) + 6, showIf = opts.showIf, full = opts.full })
     end
 
+    -- A gold line, "+ More", that opens what is added after it. key names
+    -- it; opts.showIf as for a row.
+    function st:Fold(text, key, opts)
+        local b = CreateFrame("Button", nil, self)
+        b:SetSize(self.width, 18)
+        b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        b.text:SetPoint("LEFT", b, "LEFT", 0, 0)
+        function b:Refresh() self.text:SetText((Folds()[key] and "- " or "+ ") .. text) end
+        b:SetScript("OnClick", function()
+            Folds()[key] = not Folds()[key] or nil
+            if st.onFold then st.onFold() end
+            st:Refresh()
+        end)
+        b:SetScript("OnEnter", function(self) self.text:SetTextColor(1, 1, 1) end)
+        b:SetScript("OnLeave", function(self) self.text:SetTextColor(1, 0.82, 0) end)
+        fold = nil
+        self:Row(nil, b, { full = true, h = 26, showIf = opts and opts.showIf })
+        fold = key
+        self.folds = self.folds or {}
+        self.folds[key] = b
+        return b
+    end
+    function st:EndFold() fold = nil end
+
     -- Returns true when an item shows now.
     local function Shown(item)
+        if item.fold and not Folds()[item.fold] then return false end
         if item.showIf == nil then return true end
         local ok, v = pcall(item.showIf)
         return ok and v and true or false
@@ -285,8 +320,6 @@ AV.PanelValue = Value
 --                     after = function(stack) end }  rows below Lock the ratio
 --   position        false to leave it out, or
 --                   { excludeFrame = function() end,  the frame being placed
---                     spots = true,   the Attach to menu (screen and the
---                                     common spots every UI has)
 --                     onReset = function(cfg) end,  more to clear on Reset
 --                     nudge = 1500,   the nudge sliders' range
 --                     setOffset = function(cfg, x, y) end,  how a nudge is
@@ -299,6 +332,28 @@ AV.PanelValue = Value
 -- strata. Lock the ratio is not saved: it holds the shape while it is
 -- ticked.
 --------------------------------------------------------------------------
+
+-- Opens Move Mode with a frame selected and puts the window aside. The
+-- window comes back when Move Mode ends.
+function AV.PlaceOnScreen(frame)
+    if InCombatLockdown and InCombatLockdown() then
+        NS.Print("Move Mode opens once you're out of combat.")
+        return
+    end
+    if not NS.moveMode then NS:SetMoveMode(true) end
+    if not NS:IsWindowMinimized() then
+        AV.windowAside = true
+        NS:SetWindowMinimized(true)
+    end
+    -- A group's box only exists in Move Mode, so it can be a function.
+    if type(frame) == "function" then frame = frame() end
+    if frame and AV.MoveMode and AV.MoveMode.Usable(frame) then AV.MoveMode.Select(frame) end
+end
+NS:OnMoveModeChanged(function(on)
+    if on or not AV.windowAside then return end
+    AV.windowAside = nil
+    if NS:IsWindowMinimized() then NS:SetWindowMinimized(false) end
+end)
 
 function AV.BuildSizePosition(parent, x, y, opts)
     local UI = NS.UI
@@ -338,6 +393,9 @@ function AV.BuildSizePosition(parent, x, y, opts)
         st.heightRow = st:Row("Height", st.heightSlider)
         if size.keepShape ~= false then
             st.keepShape = UI.Check(st, "Lock the ratio", function() return st.ratio ~= nil end, function(on)
+                -- size.shapeLock(on, st) can take over (Resource Bars: a
+                -- bar with a Nyx animated fill keeps a 16:1 shape).
+                if size.shapeLock and size.shapeLock(on, st) then return end
                 local c = cfg()
                 if on and c and (c.height or 0) > 0 then st.ratio = (c.width or 1) / c.height else st.ratio = nil end
             end)
@@ -365,105 +423,59 @@ function AV.BuildSizePosition(parent, x, y, opts)
             Moved()
         end
         st.Attach = Attach
+        -- Since December 15, 2026 a piece attaches only by snapping (Move
+        -- Mode, Shared/Snap.lua).
+        -- Placing it is done on screen; the numbers are for fine work
+        -- (December 24, 2026).
+        st.placeButton = UI.Button(st, 170, 24, "Place it on screen", true)
+        st.placeButton:SetScript("OnClick", function() AV.PlaceOnScreen(pos.excludeFrame and pos.excludeFrame() or nil) end)
+        UI.Tooltip(st.placeButton, "Place it on screen", ("Puts this window aside and opens Move Mode with the %s selected: drag it, or pull its edges. Done brings the window back."):format(noun))
+        st:Line(st.placeButton, { h = 34, full = true })
         st.target = UI.Text(st, "", "GameFontHighlight", nil, (opts.width or 560) - st.labelW)
         st.target:SetWordWrap(false)
-        st:Row("Attached to", st.target, { h = 22 })
-
-        -- The three buttons fill the panel's width, at most 132 each.
-        local bw = math.min(132, math.floor(((opts.width or 560) - 16) / 3))
-        local buttons = CreateFrame("Frame", nil, st)
-        buttons:SetSize(3 * bw + 16, 22)
-        st.pick = UI.Button(buttons, bw, 22, "Pick on screen...")
-        st.pick:SetPoint("LEFT", buttons, "LEFT", 0, 0)
-        st.pick:SetScript("OnClick", function() st:PickTarget() end)
-        UI.Tooltip(st.pick, "Pick on screen", ("Point at any frame on screen (an action bar, the minimap, another addon's frame) and left-click to attach the %s to it. Right-click or Escape cancels."):format(noun))
-        local function spotChoices()
-            local list = { { value = "", text = "Screen" } }
-            for _, e in ipairs(AV.SMART_ANCHORS or {}) do list[#list + 1] = { value = e.key, text = e.label } end
-            list[#list + 1] = { value = "PICKED", text = "Picked frame" }
-            return list
-        end
-        if pos.spots ~= false then
-            st.attachTo = UI.Dropdown(buttons, bw, spotChoices, function()
-                local c = cfg()
-                local name = c and c.anchorFrameName
-                if not name or name == "" then return "" end
-                if AV.IsSmartAnchor and AV.IsSmartAnchor(name) then return name end
-                return "PICKED"
-            end, function(v)
-                if v == "PICKED" then st:PickTarget() else Attach(v) end
-            end)
-            UI.Tooltip(st.attachTo, "Attach to", "The screen, or a spot every UI has. The minimap, main action bar, player frame and target frame are found on ElvUI, Bartender4, Dominos, Shadowed Unit Frames or the default UI, whichever you use.")
-            st.controls[#st.controls + 1] = st.attachTo
-        else
-            st.attachTo = UI.Button(buttons, bw, 22, "Attach to screen")
-            st.attachTo:SetScript("OnClick", function() Attach(nil) end)
-        end
-        st.attachTo:SetPoint("LEFT", st.pick, "RIGHT", 8, 0)
-        st.reset = UI.Button(buttons, bw, 22, "Reset position")
-        st.reset:SetPoint("LEFT", st.attachTo, "RIGHT", 8, 0)
+        local function Snapped() return st:TargetName() ~= nil end
+        st:Row("Snapped to", st.target, { h = 22, showIf = Snapped })
+        st.unsnap = UI.Button(st, 110, 20, "Unsnap")
+        st.unsnap:SetScript("OnClick", function()
+            local c = cfg()
+            if not c then return end
+            -- It keeps its place on the screen: its middle's offset from
+            -- the middle of the screen (when it is drawn now).
+            local frame = pos.excludeFrame and pos.excludeFrame() or nil
+            local ok = frame and frame.GetCenter and frame:GetCenter()
+            c.anchorFrameName, c.snapped = nil, nil
+            if ok and AV.UI and AV.UI.FrameOffsetFromCenter then
+                local ox, oy = AV.UI.FrameOffsetFromCenter(frame)
+                c.point, c.relativePoint, c.x, c.y = "CENTER", "CENTER", ox, oy
+                c.xFrac, c.yFrac = AV.DeriveFracOffset(ox, oy, UIParent:GetWidth(), UIParent:GetHeight(), c)
+            end
+            Moved()
+        end)
+        UI.Tooltip(st.unsnap, "Unsnap", "Lets go of what it's snapped to. It stays where it is.")
+        st:Row(nil, st.unsnap, { h = 28, showIf = Snapped })
+        st.reset = UI.Button(st, 160, 22, "To the screen's middle")
         st.reset:SetScript("OnClick", function()
             local c = cfg()
             if not c then return end
-            c.anchorFrameName = nil
+            c.anchorFrameName, c.snapped = nil, nil
             c.point, c.relativePoint = "CENTER", "CENTER"
             c.x, c.y, c.xFrac, c.yFrac = 0, 0, 0, 0
             if pos.onReset then pcall(pos.onReset, c) end
             Moved()
         end)
-        UI.Tooltip(st.reset, "Reset position", ("Puts the %s back in the middle of the screen."):format(noun))
-        st:Line(buttons, { h = 30, full = true })
-
-        -- The two points, side by side, with a sentence beside them.
-        local grids = CreateFrame("Frame", nil, st)
-        grids:SetSize(opts.width or 560, 86)
-        st.pointLabel = UI.At(UI.Text(grids, ("Point on this %s"):format(noun), nil, UI.LABEL), grids, 0, 0)
-        st.targetPointLabel = UI.At(UI.Text(grids, "Point on the screen", nil, UI.LABEL, 150), grids, 150, 0)
-        st.targetPointLabel:SetWordWrap(false)
-        st.point = UI.At(UI.PointGrid(grids, function()
-            local c = cfg(); return c and c.point or "CENTER"
-        end, function(v)
-            local c = cfg()
-            if c then c.point = v; Moved() end
-        end), grids, 0, -18)
-        st.targetPoint = UI.At(UI.PointGrid(grids, function()
-            local c = cfg(); return c and c.relativePoint or "CENTER"
-        end, function(v)
-            local c = cfg()
-            if c then c.relativePoint = v; Moved() end
-        end), grids, 150, -18)
-        st.sentence = UI.At(UI.Text(grids, "", nil, UI.MUTED, math.max(80, (opts.width or 560) - 230)), grids, 230, -24)
-        st.controls[#st.controls + 1] = st.point
-        st.controls[#st.controls + 1] = st.targetPoint
-        st:Line(grids, { h = 92, full = true })
-
+        UI.Tooltip(st.reset, "To the screen's middle", ("Moves the %s to the center of the screen. Anything snapped to it comes along."):format(noun))
         local range = pos.nudge or 1500
         local function SetOffset(c, nx, ny)
             if pos.setOffset then return pos.setOffset(c, nx, ny) end
             c.x, c.y = nx, ny
             local target = AV.ResolveAnchorTarget and AV.ResolveAnchorTarget(c)
             if target and target.GetWidth then
-                c.xFrac, c.yFrac = AV.DeriveFracOffset(nx, ny, target:GetWidth(), target:GetHeight())
+                c.xFrac, c.yFrac = AV.DeriveFracOffset(nx, ny, target:GetWidth(), target:GetHeight(), c)
             end
         end
-        st.nudgeX = UI.Slider(st, opts.sliderW or 220, -range, range, 1, function()
-            local c = cfg(); return math.floor(((c and c.x) or 0) + 0.5)
-        end, function(v)
-            local c = cfg()
-            if c then SetOffset(c, v, c.y or 0); Moved() end
-        end)
-        st:Row("Nudge left/right", st.nudgeX)
-        st.nudgeY = UI.Slider(st, opts.sliderW or 220, -range, range, 1, function()
-            local c = cfg(); return math.floor(((c and c.y) or 0) + 0.5)
-        end, function(v)
-            local c = cfg()
-            if c then SetOffset(c, c.x or 0, v); Moved() end
-        end)
-        st:Row("Nudge up/down", st.nudgeY)
-
         if opts.layer then
             local fallback = type(opts.layer) == "table" and opts.layer.fallback or nil
-            st.layer = AV.LayerDropdown(st, math.max(200, opts.sliderW or 220), function()
+            st.layer = AV.LayerDropdown(st, math.max(232, opts.sliderW or 220), function()
                 local c = cfg(); return c and c.strata
             end, function(v)
                 local c = cfg()
@@ -472,17 +484,32 @@ function AV.BuildSizePosition(parent, x, y, opts)
             st:Row(AV.LAYER_LABEL, st.layer)
         end
         if pos.after then pos.after(st) end
-
         st.lostWarning = st:Note("", { color = UI.RED, showIf = function() return st:TargetLost() end, lines = 3 }).fs
-        st.tip = st:Note(("Tip: turn on Move mode (bottom left) and drag the %s; these fill in for you."):format(noun),
-            { showIf = function() return not st:TargetLost() end }).fs
+        st:Fold("Exact numbers", "place")
+        st.nudgeX = UI.Slider(st, opts.sliderW or 220, -range, range, 1, function()
+            local c = cfg(); return math.floor(((c and c.x) or 0) + 0.5)
+        end, function(v)
+            local c = cfg()
+            if c then SetOffset(c, v, c.y or 0); Moved() end
+        end)
+        st:Row("Left/right", st.nudgeX)
+        st.nudgeY = UI.Slider(st, opts.sliderW or 220, -range, range, 1, function()
+            local c = cfg(); return math.floor(((c and c.y) or 0) + 0.5)
+        end, function(v)
+            local c = cfg()
+            if c then SetOffset(c, c.x or 0, v); Moved() end
+        end)
+        st:Row("Up/down", st.nudgeY)
+
+        st:Row(nil, st.reset, { h = 28 })
+        st:EndFold()
     end
 
     -- Returns the saved target's name, or nil for the screen.
     function st:TargetName()
         local c = cfg()
         local name = c and c.anchorFrameName
-        if not name or name == "" then return nil end
+        if not name or name == "" or name == "UIParent" then return nil end
         return name
     end
 
@@ -492,42 +519,16 @@ function AV.BuildSizePosition(parent, x, y, opts)
         return name ~= nil and not AV.ResolveNamedFrame(name)
     end
 
-    -- Starts picking a frame on screen to attach to.
-    function st:PickTarget()
-        if not AV.AnchorPicker then return end
-        local c = cfg()
-        AV.AnchorPicker:Show({
-            excludeFrame = pos and pos.excludeFrame and pos.excludeFrame() or nil,
-            onPick = function(frameName)
-                if cfg() ~= c then return end
-                self.Attach(frameName)
-            end,
-        })
-    end
-
     local baseRefresh = st.Refresh
     function st:Refresh()
         local c = cfg()
         if c and self.target then
             local name = self:TargetName()
             local label = name and AV.AnchorLabel(name) or nil
-            if label then
-                self.target:SetText(label ~= name and (UI.Grad(label) .. "   |cff9e9ea8(" .. name .. ")|r") or UI.Grad(name))
-                self.targetPointLabel:SetText("Point on " .. label)
-            else
-                self.target:SetText(UI.Grad("Screen"))
-                self.targetPointLabel:SetText("Point on the screen")
-            end
-            local names = UI.POINT_NAMES
-            if pos and pos.sentence then
-                self.sentence:SetText(pos.sentence(c))
-            else
-                self.sentence:SetText(("The %s of the %s sits on the %s of %s."):format(
-                    names[c.point or "CENTER"] or "center", noun,
-                    names[c.relativePoint or "CENTER"] or "center", label or "the screen"))
-            end
+            local hidden = (AV.Snap and AV.Snap.TargetState(c) == "hidden") and "   |cffffd100(hidden right now)|r" or ""
+            self.target:SetText(label and ((label ~= name and (UI.Grad(label) .. "   |cff9e9ea8(" .. name .. ")|r") or UI.Grad(name)) .. hidden) or "Not snapped")
             if self:TargetLost() then
-                self.lostWarning:SetText(("\"%s\" wasn't found (its addon is off or hasn't made it yet). The %s shows at its screen position for now. Reset the position or pick a new target."):format(tostring(name), noun))
+                self.lostWarning:SetText(("\"%s\" wasn't found (its addon is off or hasn't made it yet). The %s shows at its screen position for now. Unsnap it or reset its position."):format(tostring(name), noun))
             end
         end
         baseRefresh(self)
@@ -544,16 +545,20 @@ end
 --   keys = {           which saved key each row uses (a row with no key
 --                      is left out)
 --     show, shape, place, size,              the icon
---     ring, ringArt, ringColor, ringMatch,   the ring
---     border, borderSize, borderColor,       the border
+--     ring, ringArt, ringColor, ringMatch,   the edge, in one choice:
+--     border, borderSize, borderColor, borderMatch,   ring or plain edge
 --     glow, glowColor, glowMatch,            the ring glow
 --   }
 --   shapes, places     the Shape and Place choices ({ value, text })
 --   sizeMin, sizeMax, borderMax
 --   showIf = { [name] = function() end }    hides a row (no gap)
 --   notes = { icon = "...", ring = "..." }  a note under a section
+--   barColor()         the bar's color as a table, for Match (samples)
+--   keepColor          the edge color stays with no edge (it colors more)
 --   matchText          the Match check's words ("Match the bar")
---   tips = { glow = "..." }  the Ring glow row's tooltip in place of the
+--   matchTip           its tooltip, in place of the standard one
+--                      (a Match starts on unless defaults has it false)
+--   tips = { glow = "..." }  the Glow row's tooltip in place of the
 --                      standard one
 --   after = { shape = function(stack) end,  rows right after Shape
 --             glow = function(stack) end }  rows at the end
@@ -598,7 +603,7 @@ function AV.BuildIconRing(parent, x, y, opts)
         if not k[name] then return nil end
         local get, set = BoolAccess(opts, k[name], d[name] ~= false)
         local cb = UI.Check(st, matchText, get, set)
-        UI.Tooltip(cb, matchText, "Takes the bar's own color (a color scheme sets it too). Off, it takes the color beside it.")
+        UI.Tooltip(cb, matchText, opts.matchTip or "Takes the bar's own color: its fill color, or the main color of a painted fill. Off, it takes the color beside it.")
         st[name] = cb
         return cb
     end
@@ -623,42 +628,51 @@ function AV.BuildIconRing(parent, x, y, opts)
         if opts.notes and opts.notes.icon then st:Note(opts.notes.icon) end
     end
 
-    -- The ring.
-    if k.ring or k.ringArt or k.ringColor then
-        st:Section("Ring", { showIf = showIf("ringSection") })
-        if k.ring then Check("ring", "Show the ring") end
-        if k.ringArt then
-            local get, set = ValueAccess(opts, k.ringArt, d.ringArt or "DEFAULT")
-            local dd = UI.Dropdown(st, 170, AV.RingArtChoices and AV.RingArtChoices() or {}, get, set, { maxRows = 12 })
-            Row("ringArt", "Ring art", dd, { tip = "The round ring's picture: NyxStudio's ring, or one of the relic rings. A relic ring is the icon's border, so it has no glow. With Match the bar off and a white color, a relic ring keeps its own colors." })
+    -- The edge: a ring, a border or a plain edge, in one choice.
+    if k.ring then
+        st:Section("Edge", { showIf = showIf("edgeSection") })
+        local function get(name)
+            if name == "ringShown" then
+                if k.ringMatch and Value(opts, "ringMatch") ~= false then return opts.barColor and opts.barColor() or nil end
+                return Value(opts, "ringColor")
+            elseif name == "borderShown" then
+                if k.borderMatch and Value(opts, "borderMatch") ~= false then return opts.barColor and opts.barColor() or nil end
+                return Value(opts, "borderColor")
+            end
+            return k[name] and Value(opts, name)
         end
+        local function set(name, v)
+            local c = opts.getCfg()
+            if c and k[name] then c[k[name]] = v end
+        end
+        Row("edge", "Edge", AV.UI.EdgeRow(st, math.min(260, st.width - st.labelW), { get = get, set = set, plain = k.border ~= nil,
+            changed = function() opts.changed("edge") end }), { h = 34 })
+        local function value() return st.edge:Value() end
+        local function plain() local v = value(); return v == "PLAIN" or v == "BOTH" end
         if k.ringColor then
-            local get, set = ColorAccess(opts, k.ringColor)
-            Row("ringColor", "Ring color", UI.Swatch(st, get, set), { beside = MatchCheck("ringMatch"),
+            local cget, cset = ColorAccess(opts, k.ringColor)
+            Row("ringColor", "Edge color", UI.Swatch(st, cget, cset), { beside = MatchCheck("ringMatch"),
+                tip = "White keeps a ring's own colors.",
+                showIf = function() local v = value(); return opts.keepColor or (v ~= "PLAIN" and AV.EdgeTakesColor(v)) end,
                 enableIf = k.ringMatch and function() return Value(opts, "ringMatch") == false end or nil })
+        end
+        if k.borderColor then
+            local cget, cset = ColorAccess(opts, k.borderColor)
+            Row("borderColor", "Plain edge color", UI.Swatch(st, cget, cset), { beside = MatchCheck("borderMatch"), showIf = plain,
+                enableIf = k.borderMatch and function() return Value(opts, "borderMatch") == false end or nil })
+        end
+        if k.borderSize then
+            local vget, vset = ValueAccess(opts, k.borderSize, d.borderSize or 1)
+            Row("borderSize", "Thickness", UI.Slider(st, 120, 1, opts.borderMax or 8, 1, vget, vset), { showIf = plain })
         end
         if opts.notes and opts.notes.ring then st:Note(opts.notes.ring) end
     end
 
-    -- The border.
-    if k.border or k.borderSize or k.borderColor then
-        st:Section("Border", { showIf = showIf("borderSection") })
-        if k.border then Check("border", "Show the border") end
-        if k.borderSize then
-            local get, set = ValueAccess(opts, k.borderSize, d.borderSize or 1)
-            Row("borderSize", "Border thickness", UI.Slider(st, 160, 1, opts.borderMax or 8, 1, get, set))
-        end
-        if k.borderColor then
-            local get, set = ColorAccess(opts, k.borderColor)
-            Row("borderColor", "Border color", UI.Swatch(st, get, set))
-        end
-    end
-
     -- The ring glow.
     if k.glow then
-        st:Section("Ring glow", { showIf = showIf("glowSection") })
+        st:Section("Glow", { showIf = showIf("glowSection") })
         local get, set = ValueAccess(opts, k.glow, d.glow or "NONE")
-        Row("glow", "Ring glow", UI.Segment(st, AV.RING_GLOW_CHOICES, get, set, 70),
+        Row("glow", "Glow", UI.Segment(st, AV.RING_GLOW_CHOICES, get, set, 70),
             { tip = (opts.tips and opts.tips.glow) or "A soft glow round the icon's outline (its ring, or its edge), always on as part of the look: still, or breathing slowly in and out." })
         if k.glowColor then
             local cget, cset = ColorAccess(opts, k.glowColor)

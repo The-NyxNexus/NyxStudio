@@ -19,7 +19,7 @@ AV.LAYER_CHOICES = {
     { value = "TOOLTIP", text = "Above everything" },
 }
 
-AV.LAYER_LABEL = "Layer"
+AV.LAYER_LABEL = "Depth"
 AV.LAYER_TIP = "What this draws in front of. Behind the game's interface: under your action bars, unit frames and windows. With it: among them, like the game's own bars. Above it: over them, but under menus and tooltips. Above everything: over menus and tooltips too."
 
 -- Names of the four ordering buttons, in the order they are shown.

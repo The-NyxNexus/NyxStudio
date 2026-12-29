@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Resources/Core.lua
--- Last updated: December 6, 2026 11:49pm Pacific
+-- Last updated: December 24, 2026 2:02am Pacific
 --
 -- Starts the Resource Bars tool: sets up the per-character saved settings
 -- (NyxStudioResourcesDB), builds the saved bars at login, and joins Move
@@ -79,11 +79,14 @@ function AR.PlayerMainResource()
     return entry and entry.main and entry.main[1] or nil
 end
 
-function AR.NewBar()
+function AR.NewBar(resource)
     local id = AR.NextBarID()
     local cfg = AR.CreateDefaultBarConfig(id)
-    cfg.name = "Bar " .. id
-    cfg.resource = AR.PlayerMainResource() or cfg.resource
+    cfg.name = resource and (AR.ResourceLabel(resource) .. " Bar") or ("Bar " .. id)
+    cfg.resource = resource or AR.PlayerMainResource() or cfg.resource
+    if resource and AR.FitDefaultBackground then AR.FitDefaultBackground(AR.FillConfigDefaults(cfg)) end
+    -- Every bar goes into the account's bar library (Library.lua).
+    if AR.Library then AR.Library.Publish(cfg) end
     AR.db.bars[id] = cfg
     AR.BarManager:CreateBar(cfg)
     AR.RegisterAssetTargets()
@@ -95,22 +98,55 @@ AR.COPY_SHIFT = 24
 
 -- Creates a copy of the bar with this ID as it was last saved: every
 -- setting the same, placed AR.COPY_SHIFT pixels lower on the same anchor
--- target and named "<name> copy". Returns the new bar's ID, or nil.
-function AR.DuplicateBar(id)
+-- target. It is a separate bar in the library (not linked to the first),
+-- named name or, by default, after the spec, class and resource
+-- ("Restoration Shaman Mana Bar"). samePlace true leaves it exactly where
+-- the first one is. Returns the new bar's ID, or nil.
+function AR.DuplicateBar(id, name, samePlace)
     local from = AR.db.bars[id]
     if type(from) ~= "table" then return nil end
     local newID = AR.NextBarID()
     local cfg = NS.UI.Copy(from)
     cfg.id = newID
-    cfg.name = (from.name or ("Bar " .. id)) .. " copy"
+    cfg.libraryId = nil
+    cfg.name = name or (AR.Library and AR.Library.CopyName(from)) or ((from.name or ("Bar " .. id)) .. " copy")
     AR.FillConfigDefaults(cfg)
     local target = AV.ResolveAnchorTarget(cfg)
-    local x, y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight())
-    cfg.x, cfg.y = x, y - AR.COPY_SHIFT
-    cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x, cfg.y, target:GetWidth(), target:GetHeight())
+    local x, y = AV.ApplyFracOffset(cfg.xFrac, cfg.yFrac, target:GetWidth(), target:GetHeight(), cfg)
+    cfg.x, cfg.y = x, y - (samePlace and 0 or AR.COPY_SHIFT)
+    cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x, cfg.y, target:GetWidth(), target:GetHeight(), cfg)
+    if AR.Library then AR.Library.Publish(cfg) end
     AR.db.bars[newID] = cfg
     AR.BarManager:CreateBar(cfg)
     AR.RegisterAssetTargets()
+    return newID
+end
+
+-- Makes a copy of a bar for the spec in use (December 24, 2026): the copy
+-- sits in the same spot and shows on this spec only, and the bar it came
+-- from no longer shows on this spec on this character. When this is the
+-- only spec it would show on here, the copy takes its place on this
+-- character altogether (it stays in the library for the others). Returns
+-- the copy's ID, or nil when the spec isn't known.
+function AR.CopyForSpec(id)
+    local from = AR.db.bars[id]
+    local specID = AR.CurrentSpecID and AR.CurrentSpecID()
+    if type(from) ~= "table" or not specID then return nil end
+    local all, others = AR.ClassSpecs(), false
+    for _, sp in ipairs(all) do
+        if sp.id ~= specID and AR.SpecCanUse(from.resource, sp.id) and AR.LoadOnPicked(from, "specs", sp.id) then others = true end
+    end
+    local newID = AR.DuplicateBar(id, nil, true)
+    if not newID then return nil end
+    local copy = AR.db.bars[newID]
+    for _, sp in ipairs(all) do if sp.id ~= specID then AR.SetLoadOn(copy, "specs", sp.id, false, all) end end
+    AR.ApplyConfig(newID)
+    if others then
+        AR.SetLoadOn(from, "specs", specID, false, all)
+        AR.ApplyConfig(id)
+    else
+        AR.DeleteBar(id)
+    end
     return newID
 end
 
@@ -180,8 +216,10 @@ function AR.AddBarSet(set)
         cfg.anchorFrameName = nil
         AR.FillConfigDefaults(cfg)
         local w, h = UIParent:GetWidth(), UIParent:GetHeight()
-        cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x or 0, cfg.y or 0, w, h)
+        cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x or 0, cfg.y or 0, w, h, cfg)
         cfg.groupId = nil
+        cfg.libraryId = nil
+        if AR.Library then AR.Library.Publish(cfg) end
         AR.db.bars[id] = cfg
         AR.BarManager:CreateBar(cfg)
         ids[#ids + 1] = id
@@ -264,11 +302,8 @@ function AR.DuplicateGroup(gid)
     if not g then return nil end
     local ids = {}
     for _, id in ipairs(AR.GroupBarIDs(gid)) do
-        local newID = AR.DuplicateBar(id)
-        if newID then
-            AR.db.bars[newID].name = AR.db.bars[id].name
-            ids[#ids + 1] = newID
-        end
+        local newID = AR.DuplicateBar(id, (AR.db.bars[id].name or ("Bar " .. id)) .. " copy")
+        if newID then ids[#ids + 1] = newID end
     end
     local newG = AR.NewGroup(g.name .. " copy", ids, g.sizeTogether)
     AR.db.groups[newG].scale = g.scale
@@ -296,12 +331,32 @@ end
 -- Moves every bar in a group except skipId by dx, dy pixels (the moved
 -- bar is already in place) and places them again.
 function AR.MoveGroup(gid, dx, dy, skipId)
-    for _, id in ipairs(AR.GroupBarIDs(gid)) do
-        if id ~= skipId then
+    -- A bar snapped to another bar of the group moves with it already;
+    -- moving it too would move it twice (December 20, 2026: the group
+    -- jumped about while dragged).
+    local ids = AR.GroupBarIDs(gid)
+    local frames = {}
+    for _, id in ipairs(ids) do
+        local bar = AR.BarManager:GetBar(id)
+        if bar and bar.frame then frames[id] = bar.frame end
+    end
+    local function RidesOnMember(id)
+        local f = frames[id]
+        if not (f and AV.Snap and AV.Snap.DependsOn) then return false end
+        for other, of in pairs(frames) do
+            if other ~= id then
+                local _, rel = f:GetPoint(1)
+                if rel and rel ~= UIParent and AV.Snap.DependsOn(rel, of) then return true end
+            end
+        end
+        return false
+    end
+    for _, id in ipairs(ids) do
+        if id ~= skipId and not RidesOnMember(id) then
             local cfg = AR.db.bars[id]
             cfg.x, cfg.y = (cfg.x or 0) + dx, (cfg.y or 0) + dy
             local target = AV.ResolveAnchorTarget(cfg)
-            cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x, cfg.y, target:GetWidth(), target:GetHeight())
+            cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x, cfg.y, target:GetWidth(), target:GetHeight(), cfg)
             local bar = AR.BarManager:GetBar(id)
             if bar and bar.ApplyPosition then AR.Try("move the group", bar.ApplyPosition, bar) end
         end
@@ -368,7 +423,7 @@ function AR.SetGroupScale(gid, scale)
             cfg.x, cfg.y = wantX, wantY
         end
         local target = AV.ResolveAnchorTarget(cfg)
-        cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x, cfg.y, target:GetWidth(), target:GetHeight())
+        cfg.xFrac, cfg.yFrac = AV.DeriveFracOffset(cfg.x, cfg.y, target:GetWidth(), target:GetHeight(), cfg)
         AR.ApplyConfig(id)
     end
 end
@@ -424,7 +479,7 @@ end
 
 -- Fields of a bar that a bar set does not keep: what ties it to this
 -- character's list.
-local SET_SKIP = { id = true, groupId = true, xFrac = true, yFrac = true, locked = true, anchorFrameName = true }
+local SET_SKIP = { id = true, groupId = true, xFrac = true, yFrac = true, locked = true, anchorFrameName = true, libraryId = true }
 
 -- Returns true when name is one of the built-in bar sets.
 function AR.IsBuiltInBarSet(name)
@@ -489,6 +544,8 @@ end
 -- group, once empty).
 function AR.DeleteBar(id)
     local gid = AR.db.bars[id] and AR.db.bars[id].groupId
+    -- Its library entry stays for other characters.
+    if AR.Library then AR.Library.Dropped(AR.db.bars[id]) end
     AR.BarManager:DeleteBar(id)
     AR.db.bars[id] = nil
     if gid then AR.DropEmptyGroup(gid) end
@@ -498,6 +555,9 @@ end
 -- Shows a bar's saved settings on screen after they changed, and updates
 -- its "Use for" entries (its name may have changed).
 function AR.ApplyConfig(id)
+    -- A change to a bar is a change to its library entry, for every
+    -- character using it.
+    if AR.Library and AR.db and AR.db.bars[id] then AR.Library.Push(AR.db.bars[id]) end
     AR.BarManager:ApplyBarConfig(id)
     AR.RegisterAssetTargets()
 end
@@ -511,20 +571,57 @@ end
 function AR.SetMoveMode(on)
     AR.moveMode = on and true or false
     AR.BarManager:RefreshLocks()
+    AR.RefreshGroupBoxes()
 end
 
--- The Move mode panel's options for Pip Studio groups.
-NS:AddMoveOption({ label = "Lock the ratio",
-    get = function() return AR.MoveOptions().keepAspect end,
-    set = function(on) AR.MoveOptions().keepAspect = on and true or false end,
-    tip = "Resizing a pip group by a corner or edge handle keeps its width-to-height ratio." })
-NS:AddMoveOption({ label = "Move individual pips",
-    get = function() return AR.MoveOptions().eachPip end,
-    set = function(on)
-        AR.MoveOptions().eachPip = on and true or false
-        if AR.BarManager then AR.BarManager:RefreshLocks() end
-    end,
-    tip = "On pip groups, puts a teal box on each pip: drag a pip to move it, or its corner to size it. Off, the box goes round the whole group, with handles to resize it." })
+-- In Move mode each group gets the shared group box (Shared/GroupBox.lua):
+-- an outline and a name tab that moves the whole group, with the Nudge
+-- window, Reset position and Ungroup.
+function AR.RefreshGroupBoxes()
+    if not (AV.GroupBox and AR.db) then return end
+    AV.GroupBox.HideAll("resources:")
+    if not AR.moveMode then return end
+    for gid, g in pairs(AR.db.groups or {}) do
+        local frames = {}
+        for _, id in ipairs(AR.GroupBarIDs(gid)) do
+            local bar = AR.BarManager:GetBar(id)
+            if bar and bar.frame then frames[#frames + 1] = bar.frame end
+        end
+        if #frames > 0 then
+            AV.GroupBox.Show("resources:" .. tostring(gid), {
+                label = g.name, frames = frames, kind = "Resource bars",
+                rename = function(name) g.name = name; AR.RefreshGroupBoxes() end,
+                ungroup = function()
+                    AR.Ungroup(gid)
+                    AR.RefreshGroupBoxes()
+                    if AR.OnGroupsChanged then pcall(AR.OnGroupsChanged) end
+                end,
+                open = function()
+                    NS:OpenTab("resources")
+                    if AR.Tab and AR.Tab.built then AR.Tab:SelectGroup(gid) end
+                end,
+            })
+        end
+    end
+end
+
+-- How Move Mode makes a group of resource bars.
+if AV.GroupPick then
+    AV.GroupPick.Register("resources", {
+        create = function(ids)
+            AR.NewGroup(nil, ids)
+            AR.RefreshGroupBoxes()
+            if AR.OnGroupsChanged then pcall(AR.OnGroupsChanged) end
+        end,
+    })
+end
+
+-- Each pip on its own in Move Mode (the panel offers it while a pip group
+-- is selected).
+function AR.SetEachPip(on)
+    AR.MoveOptions().eachPip = on and true or false
+    if AR.BarManager then AR.BarManager:RefreshLocks() end
+end
 
 -- Shows sample values on every bar (on) or the real values (off).
 function AR.SetTestMode(on)
@@ -630,6 +727,9 @@ function AR.OnLogin()
                 NS.Print(("Pip Studio: %d pip art bar(s) moved from Resource Bars to the Pip Studio tab: %s."):format(#moved, table.concat(moved, ", ")))
             end
         end
+        -- Each bar takes its look from the account's bar library (or is
+        -- added to it), before the bars are built.
+        if AR.Library then AR.Library.Sync() end
         AR.BarManager:LoadFromDB(AR.db)
         if AP.ApplyHideBlizzard then AP.ApplyHideBlizzard() end
         AR.RefreshElvUISkins()

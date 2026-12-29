@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/ImportExport.lua
--- Last updated: December 5, 2026 9:04pm Pacific
+-- Last updated: December 20, 2026 1:45am Pacific
 --
 -- Import... and Export... for every tool: one way to turn what a tool
 -- shows into a text string to share, and to read such a string back.
@@ -180,6 +180,24 @@ function AV.UI.OpenExport(opts)
     pcall(f.box.SetFocus, f.box)
     pcall(f.box.HighlightText, f.box)
     return text
+end
+
+-- Shows text (a web address) selected for copying, under title, with
+-- note under it (December 20, 2026: the Home tab's CurseForge button;
+-- the game opens no links). Returns the window.
+function AV.UI.OpenCopy(title, text, note)
+    local UI = NS.UI
+    local f = Window()
+    f:SetTitle(title)
+    f.box:SetText(text or "")
+    f.note:SetText(note or "Press Ctrl+C to copy.")
+    f.note:SetTextColor(unpack(UI.MUTED))
+    f.go:Hide()
+    f.onImport = nil
+    f:Show()
+    pcall(f.box.SetFocus, f.box)
+    pcall(f.box.HighlightText, f.box)
+    return f
 end
 
 -- Shows an empty box to paste a string for opts into; Import reads it.

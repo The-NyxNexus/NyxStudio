@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Pips/Layout.lua
--- Last updated: December 5, 2026 8:36pm Pacific
+-- Last updated: December 24, 2026 2:41am Pacific
 --
 -- Pip Studio: where each pip of a pip group sits. A pip is a square, a
 -- number of pixels on a side. A group has a shape (a row, a column, a
@@ -23,8 +23,13 @@ AP.SCALE_MIN, AP.SCALE_MAX = 0.25, 4
 -- The furthest a hand-placed pip sits from the group's middle, in pixels.
 AP.PLACE_MAX = 3000
 AP.BACKING_PAD_MIN, AP.BACKING_PAD_MAX, AP.BACKING_PAD_DEFAULT = -40, 120, 10
--- How far the backing can be moved from the pips' middle, each way.
-AP.BACKING_MOVE_MAX = 60
+-- How far the backing can be moved from the pips' middle, each way, and
+-- the smallest and largest size it can be given (December 23, 2026: it
+-- was held within 60 px; now it can go anywhere on screen).
+AP.BACKING_MOVE_MAX = 3000
+AP.BACKING_SIZE_MIN, AP.BACKING_SIZE_MAX = 8, 4000
+-- The most backing layers a pip group or a bar can have.
+AP.BACKING_LAYERS_MAX = 10
 -- The most pips a group lays out (the same limit as a resource bar's).
 AP.MAX_PIPS = 20
 
@@ -50,6 +55,16 @@ local function Clamp(v, lo, hi, default)
     return math.max(lo, math.min(hi, v))
 end
 
+-- Puts one backing layer's settings in order and in range.
+function AP.FixBackingLayer(b)
+    b.show = b.show and true or false
+    b.pad = Clamp(b.pad, AP.BACKING_PAD_MIN, AP.BACKING_PAD_MAX, AP.BACKING_PAD_DEFAULT)
+    b.x = math.floor(Clamp(b.x, -AP.BACKING_MOVE_MAX, AP.BACKING_MOVE_MAX, 0) + 0.5)
+    b.y = math.floor(Clamp(b.y, -AP.BACKING_MOVE_MAX, AP.BACKING_MOVE_MAX, 0) + 0.5)
+    b.front = b.front and true or nil
+    if AP.FixBackingSettings then AP.FixBackingSettings(b) end
+end
+
 -- Returns cfg.pip with every setting present and in range, creating it.
 function AP.Settings(cfg)
     if type(cfg.pip) ~= "table" then cfg.pip = {} end
@@ -63,13 +78,28 @@ function AP.Settings(cfg)
     if p.style ~= "BLIZZARD" then p.style = nil end
     if p.animate == nil then p.animate = true end
     p.animate = p.animate and true or false
+    -- Pip timing: nil is Together.
+    if p.timing ~= "RIPPLE" and p.timing ~= "LOOSE" then p.timing = nil end
+    -- Mirror now and then was removed December 22, 2026 (it looked
+    -- jarring); a saved setting is dropped.
+    p.mirror = nil
     if type(p.layouts) ~= "table" then p.layouts = {} end
     if type(p.backing) ~= "table" then p.backing = {} end
-    p.backing.show = p.backing.show and true or false
-    p.backing.pad = Clamp(p.backing.pad, AP.BACKING_PAD_MIN, AP.BACKING_PAD_MAX, AP.BACKING_PAD_DEFAULT)
-    p.backing.x = math.floor(Clamp(p.backing.x, -AP.BACKING_MOVE_MAX, AP.BACKING_MOVE_MAX, 0) + 0.5)
-    p.backing.y = math.floor(Clamp(p.backing.y, -AP.BACKING_MOVE_MAX, AP.BACKING_MOVE_MAX, 0) + 0.5)
-    if AP.FixBackingSettings then AP.FixBackingSettings(p.backing) end
+    AP.FixBackingLayer(p.backing)
+    -- More layers, drawn over the first (AP.Layers in Backings.lua).
+    local more = p.backing.more
+    if more ~= nil then
+        local kept = {}
+        for _, l in ipairs(type(more) == "table" and more or {}) do
+            if type(l) == "table" and #kept < AP.BACKING_LAYERS_MAX - 1 then
+                l.more = nil
+                AP.FixBackingLayer(l)
+                kept[#kept + 1] = l
+            end
+        end
+        p.backing.more = #kept > 0 and kept or nil
+    end
+    if AP.SplitLayers then AP.SplitLayers(p.backing) end
     return p
 end
 
@@ -187,12 +217,62 @@ function AP.SetPipPlace(cfg, n, i, x, y, scale)
     if scale then e.size = Clamp(scale, AP.SCALE_MIN, AP.SCALE_MAX, 1) end
 end
 
+-- Makes a whole pip group bigger or smaller as one piece, by factor: the
+-- pips, the space between them, the shape, pips placed by hand and every
+-- backing layer. Stops where the pips or the shape reach their limits, so
+-- nothing gets out of proportion. Returns the factor used.
+function AP.ScaleAll(cfg, factor)
+    local p = AP.Settings(cfg)
+    local function Limit(v, lo, hi)
+        if v and v > 0 then factor = math.max(lo / v, math.min(hi / v, factor)) end
+    end
+    Limit(p.size, AP.SIZE_MIN, AP.SIZE_MAX)
+    if AP.IsRound(p.shape) then Limit(p.radius, AP.RADIUS_MIN, AP.RADIUS_MAX) end
+    local layers = AP.Layers and AP.Layers(p.backing) or { p.backing }
+    for _, b in ipairs(layers) do
+        if b.w then
+            Limit(math.max(b.w, b.h), AP.BACKING_SIZE_MIN, AP.BACKING_SIZE_MAX)
+            Limit(math.min(b.w, b.h), AP.BACKING_SIZE_MIN, AP.BACKING_SIZE_MAX)
+        end
+    end
+    if math.abs(factor - 1) < 0.001 then return 1 end
+    p.size, p.gap, p.radius = p.size * factor, p.gap * factor, p.radius * factor
+    for _, hand in pairs(p.layouts) do
+        for _, e in pairs(type(hand) == "table" and hand or {}) do
+            if type(e) == "table" then
+                if tonumber(e.x) then e.x = e.x * factor end
+                if tonumber(e.y) then e.y = e.y * factor end
+            end
+        end
+    end
+    for _, b in ipairs(layers) do
+        b.x, b.y, b.pad = b.x * factor, b.y * factor, b.pad * factor
+        if b.w then b.w, b.h = b.w * factor, b.h * factor end
+    end
+    AP.Settings(cfg)
+    return factor
+end
+
 -- Forgets the hand-made layout for n pips, or every one when n is nil,
 -- so the shape places the pips again.
 function AP.ClearHandLayout(cfg, n)
     local p = AP.Settings(cfg)
     if n == nil then p.layouts = {} return end
     p.layouts[n], p.layouts[tostring(n)] = nil, nil
+end
+
+-- Returns true when pip i was moved or sized by hand for n pips.
+function AP.HasPipPlace(cfg, n, i)
+    local hand = Hand(AP.Settings(cfg), n)
+    return hand ~= nil and type(hand[i]) == "table"
+end
+
+-- Forgets pip i's own place and size for n pips.
+function AP.ClearPipPlace(cfg, n, i)
+    local hand = Hand(AP.Settings(cfg), n)
+    if not hand then return end
+    hand[i] = nil
+    if next(hand) == nil then AP.ClearHandLayout(cfg, n) end
 end
 
 -- Returns the numbers of pips that have a hand-made layout, in order.

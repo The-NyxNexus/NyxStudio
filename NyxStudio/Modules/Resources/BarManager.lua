@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Resources/BarManager.lua
--- Last updated: December 4, 2026 11:10pm Pacific
+-- Last updated: December 14, 2026 6:09pm Pacific
 --
 -- Owns the live bars. Listens for the game events the shown bars need
 -- (ResourceDefs.lua lists them per resource) and re-reads every shown
@@ -264,6 +264,7 @@ function Manager:ApplyBarConfig(id)
         -- after Save Changes was clicked twice (see Bar:ApplyAgainSoon).
         bar:ApplyAgainSoon()
     end
+    if AR.Boost then AR.Boost.Check() end
 end
 
 -- Redraws every bar's lock look (Move mode on or off).
@@ -303,4 +304,5 @@ function Manager:LoadFromDB(db)
             self:CreateBar(cfg)
         end
     end
+    if AR.Boost then AR.Boost.Check() end
 end

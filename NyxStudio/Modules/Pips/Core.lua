@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Pips/Core.lua
--- Last updated: December 4, 2026 11:40pm Pacific
+-- Last updated: December 29, 2026 10:55am Pacific
 --
 -- Pip Studio: pip groups. A pip group shows a class resource that counts
 -- in points (Combo Points, Holy Power, Runes and so on) as separate
@@ -28,22 +28,24 @@ AP.CLASS_RESOURCE = {
     WARLOCK = "SOUL_SHARDS", MAGE = "ARCANE_CHARGES", EVOKER = "ESSENCE", DEATHKNIGHT = "RUNES",
 }
 
--- Returns the resources drawn as points, in menu order. current is kept
--- in the list whatever it is.
+-- Returns the resources drawn as points that the character's class has,
+-- in menu order. current is kept in the list whatever it is.
 function AP.PipResources(current)
     local out = {}
     for _, key in ipairs(AR.MenuResources(current)) do
         local def = AR.GetResourceDef(key)
-        if def and def.segmented then out[#out + 1] = key end
+        -- Only points the character's class has (December 20, 2026);
+        -- other classes' groups can still be seen in the Group gallery.
+        if def and def.segmented and (key == current or not AR.ClassCanUse or AR.ClassCanUse(key)) then out[#out + 1] = key end
     end
     return out
 end
 
 -- The note under a resource whose count the game hides in combat (Soul
--- Fragments): what NyxStudio does to draw it as pip art anyway, and what
+-- Fragments, Bone Shield): what NyxStudio does to draw it as pip art anyway, and what
 -- that means for the pips. AP.SECRET_PIPS_NOTE_SHORT is the guide's.
-AP.SECRET_PIPS_NOTE = "Something special: Soul Fragments as pip art. In combat the game hides this count from addons, so NyxStudio gives every pip its own hidden bar that the game fills itself, and shows the pip's art through it. A pip turns full or empty at once, without its fill animation; a full pip's glow still plays."
-AP.SECRET_PIPS_NOTE_SHORT = "Something special: the game hides Soul Fragments from addons in combat, so each pip reads the count through its own hidden bar. Pips turn full or empty at once; a full pip's glow still plays."
+AP.SECRET_PIPS_NOTE = "Something special: a hidden count as pip art. In combat the game hides this one from addons, so NyxStudio gives every pip its own hidden bar that the game fills itself, and shows the pip's art through it. A pip turns full or empty at once, without its fill animation; a full pip's glow still plays."
+AP.SECRET_PIPS_NOTE_SHORT = "Something special: the game hides this count from addons in combat, so each pip reads the count through its own hidden bar. Pips turn full or empty at once; a full pip's glow still plays."
 
 -- Specs whose points are not their class's usual ones.
 AP.SPEC_RESOURCE = { [263] = "MAELSTROM_WEAPON", [581] = "SOUL_FRAGMENTS" }
@@ -131,6 +133,8 @@ function AP.NewGroup(resource)
     -- talents unless they choose it): a new group starts as plain squares.
     cfg.pipArt = {}
     AR.FillConfigDefaults(cfg)
+    -- Every group goes into the account's library (Resources/Library.lua).
+    if AR.Library then AR.Library.Publish(cfg) end
     AR.db.bars[id] = cfg
     AR.BarManager:CreateBar(cfg)
     return id
@@ -151,6 +155,9 @@ end
 
 -- Shows a group's saved settings on screen after they changed.
 function AP.Apply(id)
+    -- A change to a group is a change to its library entry, for every
+    -- character using it.
+    if AR.Library and AR.db and AR.db.bars[id] then AR.Library.Push(AR.db.bars[id]) end
     if AR.BarManager then AR.BarManager:ApplyBarConfig(id) end
 end
 
@@ -256,7 +263,7 @@ end
 -- short: the guide's shorter wording.
 function AP.OverchargeNote(cfg, short)
     local def = cfg and NS:Module("resources").GetResourceDef(cfg.resource)
-    if not (def and def.overflowAt) then return "" end
+    if not (def and (def.overflowAt or def.overflowHalf)) then return "" end
     local AR = NS:Module("resources")
     local set = AR.GetPipSet(cfg.pipArt and cfg.pipArt.set)
     if not set then return "" end
@@ -271,12 +278,14 @@ function AP.OverchargeNote(cfg, short)
         end
         if storm > 0 then table.insert(others, 1, "the Storm sets") end
         local short = (#others > 1) and (table.concat(others, ", ", 1, #others - 1) .. " and " .. others[#others]) or (others[1] or "")
-        return "Stacks 6 to 10 overcharge your pips in a color you pick on the Pip Art sub-tab. " .. short:gsub("^%l", string.upper)
+        return "Stacks 6 to 10 overcharge your pips in a color you pick on the Pips tab, under More. " .. short:gsub("^%l", string.upper)
             .. " have overcharge art made for them. Any other art is tinted whole, so try a few colors to see what suits it."
     end
     local own = set.flipOvercharge and ("This art has overcharge art of its own: only its glow takes the color.")
         or ("This art has no overcharge art of its own, so the whole pip is tinted; try a few colors.")
-    return "Maelstrom Weapon: stacks 6 to 10 light your pips again, overcharged, in the Overcharge color. " .. own
+    local what = def.overflowHalf and "The second half of your stacks lights your pips again, overcharged, in the Overcharge color. "
+        or "Maelstrom Weapon: stacks 6 to 10 light your pips again, overcharged, in the Overcharge color. "
+    return what .. own
         .. " Designs with overcharge art: " .. list .. ". Want overcharge art made for another design? Ask on NyxStudio's CurseForge page."
 end
 

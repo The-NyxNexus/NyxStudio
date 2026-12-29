@@ -1,14 +1,17 @@
 -- NyxStudio/Modules/Pips/Tab.lua
--- Last updated: December 6, 2026 10:04pm Pacific
+-- Last updated: December 29, 2026 10:55am Pacific
 --
 -- The Pip Studio tab: the list of pip groups on the left and the chosen
--- group's settings on the right, with a preview and sub-tabs: Basics (the
--- resource and the style), Size & Position (pip size, the shape and its
--- spacing, hand-made layouts, the extra point, and where the group sits),
--- Pip Art (the art and its animations), Backing (one picture behind the
--- whole group), Visibility and Each Pip. Every change is saved and shown
--- on screen at once; Undo changes puts the group back as it was at its
--- last Save, or when it was first chosen this session.
+-- group on the right, with a big preview and four tabs (December 24, 2026):
+-- Basics (the resource, the style, where it sits), Pips (art, shape, size
+-- and movement), Layers (art over and under the pips,
+-- Shared/LayersPanel.lua) and Visibility.
+-- The preview is an editor. On Pips, click a pip to change that one: drag
+-- it, pull its corner, or give it art of its own; Ctrl + click picks
+-- several; a click on an empty part lets go. On Layers the box is round the
+-- layer. Every change is saved and shown on screen at once: there is no
+-- Save and no Undo. Presets... at the foot keeps, loads, imports and
+-- exports appearances.
 
 local ADDON_NAME, NS = ...
 local AV = NS.AV
@@ -20,8 +23,9 @@ local Tab = {}
 AP.Tab = Tab
 
 -- What a pip group's look is: everything but its resource, name, place
--- and on or off (for Import... and Export...).
+-- and on or off (for the Group gallery, presets, Import and Export).
 AP.LOOK_FIELDS = AP.LOOK_FIELDS or { "pip", "pipArt", "overchargeColor", "strata" }
+AV.LOOK_FIELDS.pips = AV.LOOK_FIELDS.pips or { "pip", "pipArt", "overchargeColor" }
 
 local PAGE_W = NS.PAGE_WIDTH or 788
 local PAGE_H = NS.PAGE_HEIGHT or 588
@@ -30,17 +34,16 @@ local EDIT_X = 272
 local EDIT_W = PAGE_W - EDIT_X
 local ROW_STEP = 28
 local LIST_TOP = 32
-local PREVIEW_H = 150
-local PANEL_Y = -(70 + PREVIEW_H + 8 + 28)
-local PANEL_H = PAGE_H + PANEL_Y - 4
+local PREVIEW_Y, PREVIEW_H = -84, 196
+local STRIP_Y = PREVIEW_Y - PREVIEW_H - 8
+local PANEL_Y = STRIP_Y - 28
+local PANEL_H = PAGE_H + PANEL_Y - 32
 local INNER_W = EDIT_W - 28
--- The sub-tabs, in the order every tool uses, with the pips' own tabs:
--- the art in the place other tools show their pictures, Each Pip last.
-local SUB_TABS = { "Basics", "Size & Position", "Pip Art", "Backing", "Visibility", "Each Pip" }
-local SUB_WIDTHS = { 60, 108, 72, 72, 82, 74 }
-Tab.SUB = { basics = 1, place = 2, art = 3, backing = 4, showWhen = 5, each = 6 }
-local EACH_TAB, BACKING_TAB = Tab.SUB.each, Tab.SUB.backing
--- The two columns of Size & Position.
+local SUB_TABS = { "Basics", "Pips", "Layers", "Visibility" }
+local SUB_WIDTHS = { 66, 56, 66, 84 }
+Tab.SUB = { basics = 1, place = 1, pips = 2, layers = 3, showWhen = 4 }
+local PIPS_TAB, LAYERS_TAB = Tab.SUB.pips, Tab.SUB.layers
+-- The two columns of Basics.
 local COL_LX, COL_LW = 14, 340
 local COL_RX = COL_LX + COL_LW + 20
 local COL_RW = INNER_W - COL_LW - 20
@@ -48,6 +51,8 @@ local COL_RW = INNER_W - COL_LW - 20
 Tab.controls = {}
 Tab.subTab = 1
 Tab.listOffset = 0
+-- The pips picked in the preview, by number. None: every pip.
+Tab.picked = {}
 
 local function Track(c) table.insert(Tab.controls, c); return c end
 
@@ -66,7 +71,7 @@ end
 
 local function Row(c, y, label, control, lw)
     Track(control)
-    return control, UI.Row(c, y, label, control, 14, lw or 150)
+    return control, UI.Row(c, y, label, control, 14, lw or 90)
 end
 
 -- How many pips the chosen group shows now (5 or 6 when it can't be read).
@@ -79,6 +84,13 @@ local function PipCount()
         if cfg and AP.previewExtra[cfg.id] then n = n + 1 end
     end
     return n
+end
+
+-- Returns the picked pips' numbers for n pips, in order.
+local function Picked(n)
+    local out = {}
+    for i = 1, n do if Tab.picked[i] then out[#out + 1] = i end end
+    return out
 end
 
 --------------------------------------------------------------------------
@@ -100,7 +112,7 @@ end
 --------------------------------------------------------------------------
 
 local function VisibleRows()
-    return math.max(1, math.floor((PAGE_H - 34 - LIST_TOP - 98) / ROW_STEP))
+    return math.max(1, math.floor((PAGE_H - 34 - LIST_TOP - 74) / ROW_STEP))
 end
 
 function Tab:RefreshList()
@@ -146,63 +158,28 @@ end
 
 -- Chooses a group for editing.
 function Tab:Select(id)
-    if self.selectedId ~= id then AP.EndPreviews() end
+    if self.selectedId ~= id then
+        AP.EndPreviews()
+        self.picked = {}
+        if self.layers then self.layers.index = nil end
+    end
     self.selectedId = id
-    self:TakeSnapshot()
     UI.CloseMenu()
     if not self.built then return end
     self:RefreshList()
     self:RefreshEditor()
 end
 
--- Points Undo changes goes back to, by group id: each group's settings
--- when it was first chosen this session, or at its last Save. Choosing
--- another group, or closing the window, does not move them.
-Tab.undoPoints = Tab.undoPoints or {}
-
--- Makes the chosen group's Undo point the current snapshot, taking one
--- from its settings when it has none yet. Points of groups that no
--- longer exist are dropped first, so a new group with the same id starts
--- fresh.
-function Tab:TakeSnapshot()
-    for id, point in pairs(self.undoPoints) do
-        if not (AR.db and AR.db.bars and AR.db.bars[id]) or point.created ~= AR.db.bars[id] then self.undoPoints[id] = nil end
-    end
-    local cfg = C()
-    if not cfg then
-        self.snapshot = nil
-        return
-    end
-    if not self.undoPoints[cfg.id] then
-        self.undoPoints[cfg.id] = { id = cfg.id, cfg = UI.Copy(cfg), created = cfg }
-    end
-    self.snapshot = self.undoPoints[cfg.id]
-end
-
--- Save: makes the chosen group's settings now the point Undo changes
--- goes back to.
-function Tab:Save()
-    local cfg = C()
-    if not cfg then return end
-    self.undoPoints[cfg.id] = { id = cfg.id, cfg = UI.Copy(cfg), created = cfg }
-    self.snapshot = self.undoPoints[cfg.id]
-end
-
--- Undo changes: puts the chosen group back as it was at its last Save,
--- or when it was first chosen this session.
-function Tab:Undo()
-    local cfg = C()
-    if not cfg or not self.snapshot or self.snapshot.id ~= cfg.id then return end
-    UI.CopyInto(cfg, UI.Copy(self.snapshot.cfg))
-    AP.Apply(cfg.id)
-    self:RefreshEditor()
-    self:RefreshList()
-end
-
+-- + New: the guided setup until it's told not to show, then the New window (one you've
+-- made, a copy, or a fresh one).
 function Tab:NewGroup()
-    -- The guided setup opens first, unless it was turned off.
     if AP.Guide and AP.Guide:Offer() then return end
-    local id = AP.NewGroup()
+    AR.NewWindow:Open("pips")
+end
+
+-- Makes a plain group for a resource and chooses it.
+function Tab:MakeGroup(resource)
+    local id = AP.NewGroup(resource)
     if NS.testMode then local bar = AP.Live(id); if bar then bar:SetTestMode(true) end end
     self:Select(id)
 end
@@ -212,22 +189,51 @@ function Tab:DuplicateGroup()
     if id then self:Select(id) end
 end
 
+-- "Make a copy for (spec)": a group of its own that takes the shared one's
+-- place on this spec (AR.CopyForSpec).
+function Tab:CopyForSpec()
+    local from = C()
+    local was = from and from.name
+    local id = from and AR.CopyForSpec(from.id)
+    if not id then return end
+    self:Select(id)
+    NS.Print(("made %s, your own to change. It takes the place of %s on this spec."):format(AR.db.bars[id].name, was or "the shared group"))
+end
+
 function Tab:ConfirmDelete()
     local cfg = C()
     if not cfg then return end
     local id = cfg.id
     AV.UI.Confirm("NYXSTUDIO_DELETE_PIP_GROUP", ("Delete the pip group \"%s\"?"):format(tostring(cfg.name or id)), "Delete", function()
         AP.DeleteGroup(id)
-        Tab.selectedId = AP.GroupIDs()[1]
-        Tab:RefreshList()
-        Tab:RefreshEditor()
+        Tab:Select(AP.GroupIDs()[1])
     end)
+end
+
+-- Puts a look (a preset or an import) on the chosen group, after asking:
+-- it replaces the one it has, on every character sharing it.
+function Tab:LoadLook(look)
+    local cfg = C()
+    if not cfg then return end
+    for k, v in pairs(look) do cfg[k] = UI.Copy(v) end
+    AP.Settings(cfg)
+    self.picked = {}
+    self.layers.index = nil
+    self:Changed()
+end
+
+function Tab:AskReplace(what, fn)
+    local cfg = C()
+    if not cfg then return end
+    local others = AR.Library and cfg.libraryId and AR.Library.OtherUsers(cfg.libraryId) or {}
+    AV.UI.Confirm("NYXSTUDIO_PIPS_REPLACE", what .. " The appearance it has now is replaced"
+        .. (#others > 0 and (", on " .. AV.JoinNames(others) .. " too") or "") .. ". Save it as a preset first to keep it.", "Replace it", fn)
 end
 
 --------------------------------------------------------------------------
 -- Preview
 -- A copy of the group drawn in the tab, three of its pips full, redrawn
--- when its settings change.
+-- when its settings change, with the boxes that edit it.
 --------------------------------------------------------------------------
 
 local function SameValue(a, b)
@@ -237,15 +243,76 @@ local function SameValue(a, b)
     return true
 end
 
+-- Returns the pips a click in the preview changes, after it: Ctrl adds or
+-- takes one away, a plain click picks it alone.
+function Tab:PickPip(i, add)
+    if add == nil then add = IsControlKeyDown and IsControlKeyDown() end
+    if add then
+        self.picked[i] = not self.picked[i] or nil
+    else
+        self.picked = { [i] = true }
+    end
+    self:RefreshEditor()
+end
+
+function Tab:PickNone()
+    if next(self.picked) == nil then return end
+    self.picked = {}
+    self:RefreshEditor()
+end
+
+-- Gives the picked pips a drag's places. i is the pip pulled.
+function Tab:PutPip(i, x, y, w, _, drag)
+    local cfg = C()
+    if not cfg then return end
+    local n, base = PipCount(), P().size
+    if not drag.from then
+        drag.from = {}
+        for _, k in ipairs(Picked(n)) do
+            local px, py, s = AP.PipPlace(cfg, n, k)
+            drag.from[k] = { x = px, y = py, s = s }
+        end
+    end
+    local lead = drag.from[i]
+    if not lead then return end
+    local f = w / (base * lead.s)
+    for k, was in pairs(drag.from) do
+        if drag.sx == 0 and drag.sy == 0 then
+            AP.SetPipPlace(cfg, n, k, was.x + x - drag.cx, was.y + y - drag.cy, nil)
+        elseif #Picked(n) == 1 then
+            AP.SetPipPlace(cfg, n, k, x, y, was.s * f)
+        else
+            -- Several at once each grow from their own middle.
+            AP.SetPipPlace(cfg, n, k, nil, nil, was.s * f)
+        end
+    end
+end
+
+-- Draws a change on screen and in the preview while it is dragged; the
+-- preview keeps its scale until the drag ends.
+function Tab:DrawDrag()
+    local cfg = C()
+    local bar = cfg and AP.Live(cfg.id)
+    if bar and bar.frame:IsShown() then
+        AR.Try("draw the pip group", function() bar:LayoutPipGroup(bar.pipMax or PipCount()) end)
+    end
+    self:RefreshPreview(true)
+end
+
 function Tab:BuildPreview(editor)
-    local pv = UI.At(UI.Panel(editor, EDIT_W, PREVIEW_H), editor, EDIT_X, -70)
+    local pv = UI.At(UI.Panel(editor, EDIT_W, PREVIEW_H), editor, EDIT_X, PREVIEW_Y)
     local host = CreateFrame("Frame", nil, pv)
     host:SetPoint("TOPLEFT", pv, "TOPLEFT", 4, -4)
     host:SetPoint("BOTTOMRIGHT", pv, "BOTTOMRIGHT", -4, 4)
     pcall(host.SetClipsChildren, host, true)
+    host:EnableMouse(true)
+    host:SetScript("OnMouseDown", function() Tab:PickNone() end)
     self.previewPanel, self.previewHost = pv, host
+    self.previewHint = UI.Text(pv, "", nil, UI.MUTED)
+    self.previewHint:SetPoint("BOTTOMLEFT", pv, "BOTTOMLEFT", 10, 7)
     self.previewNote = UI.Text(pv, "", nil, UI.MUTED)
-    self.previewNote:SetPoint("BOTTOMRIGHT", pv, "BOTTOMRIGHT", -8, 6)
+    self.previewNote:SetPoint("BOTTOMRIGHT", pv, "BOTTOMRIGHT", -10, 7)
+    self.pipHits, self.pipBoxes, self.eachBoxes = {}, {}, {}
     local wait = 0
     pv:SetScript("OnUpdate", function(_, elapsed)
         wait = wait + (elapsed or 0)
@@ -255,13 +322,123 @@ function Tab:BuildPreview(editor)
     end)
 end
 
+-- Returns the preview's bar frame, once it is drawn.
+local function PreviewFrame() return Tab.previewBar and Tab.previewBar.frame end
+
+-- A clickable spot over pip i.
+function Tab:PipHit(i)
+    local b = self.pipHits[i]
+    if not b then
+        b = CreateFrame("Button", nil, PreviewFrame())
+        b:RegisterForClicks("LeftButtonUp")
+        b.ring = {}
+        for k = 1, 4 do
+            b.ring[k] = b:CreateTexture(nil, "OVERLAY")
+            b.ring[k]:SetColorTexture(1, 1, 1, 0.8)
+            b.ring[k]:Hide()
+        end
+        b.ring[1]:SetPoint("TOPLEFT"); b.ring[1]:SetPoint("TOPRIGHT")
+        b.ring[2]:SetPoint("BOTTOMLEFT"); b.ring[2]:SetPoint("BOTTOMRIGHT")
+        b.ring[3]:SetPoint("TOPLEFT"); b.ring[3]:SetPoint("BOTTOMLEFT")
+        b.ring[4]:SetPoint("TOPRIGHT"); b.ring[4]:SetPoint("BOTTOMRIGHT")
+        b:SetScript("OnEnter", function(hit) for _, t in ipairs(hit.ring) do t:Show() end end)
+        b:SetScript("OnLeave", function(hit) for _, t in ipairs(hit.ring) do t:Hide() end end)
+        b:SetScript("OnClick", function() Tab:PickPip(i) end)
+        self.pipHits[i] = b
+    end
+    return b
+end
+
+-- The box round picked pip i (Pips), or round the chosen layer's piece on
+-- pip i (Layers; 0 is the layer for the whole group).
+local function NewBox(list, i, rect, put, start, extra)
+    if list[i] then return list[i] end
+    local o = {
+        host = PreviewFrame, rect = rect, put = function(...) put(...); Tab:DrawDrag() end, start = start,
+        begin = function() Tab.dragging = true end,
+        done = function(moved)
+            Tab.dragging = nil
+            if moved then Tab:Changed() end
+        end,
+        click = function() if i > 0 then Tab:PickPip(i) end end,
+    }
+    for k, v in pairs(extra) do o[k] = v end
+    list[i] = AV.NewPullBox(o)
+    return list[i]
+end
+
+function Tab:PipBox(i)
+    return NewBox(self.pipBoxes, i, function()
+        local sp = C() and AP.Spots(C(), PipCount())[i]
+        if sp then return sp.x, sp.y, sp.size, sp.size end
+    end, function(...) Tab:PutPip(i, ...) end, nil, { corners = true, min = 3, max = 512 })
+end
+
+function Tab:LayerBox(i)
+    local n = i > 0 and i or nil
+    return NewBox(self.eachBoxes, i, function() return Tab.layers:Rect(Tab.previewBar, n) end,
+        function(...) Tab.layers:Put(Tab.previewBar, n, ...) end,
+        function(...) return Tab.layers:PullStart(...) end,
+        { min = 4, max = AP.BACKING_SIZE_MAX, keep = function() local l = Tab.layers:Layer(); return l ~= nil and AP.LayerKeepsShape(l) end })
+end
+
+-- Puts the clickable spots and the boxes where they belong.
+function Tab:RefreshBoxes()
+    local frame = PreviewFrame()
+    local cfg = C()
+    if not (frame and cfg) then return end
+    local n = PipCount()
+    local spots = AP.Spots(cfg, n)
+    local pipsOn, layersOn = self.subTab == PIPS_TAB, self.subTab == LAYERS_TAB
+    local layer = layersOn and self.layers:Layer() or nil
+    local each = layer and AP.IsEachLayer(layer)
+    local k = 1 / math.max(0.05, frame:GetScale() or 1)
+    for i = 1, math.max(n, #self.pipHits) do
+        local on = i <= n and (pipsOn or each)
+        local b = (on or self.pipHits[i]) and self:PipHit(i)
+        if b then
+            b:SetShown(on and true or false)
+            if on then
+                local sp = spots[i]
+                b:SetFrameLevel(math.min(9000, (frame:GetFrameLevel() or 1) + 50))
+                b:ClearAllPoints()
+                b:SetSize(sp.size, sp.size)
+                b:SetPoint("CENTER", frame, "CENTER", sp.x, sp.y)
+                for t = 1, 2 do b.ring[t]:SetHeight(1.5 * k) end
+                for t = 3, 4 do b.ring[t]:SetWidth(1.5 * k) end
+            end
+        end
+    end
+    for i = 1, math.max(n, #self.pipBoxes) do
+        if i <= n and pipsOn and self.picked[i] then self:PipBox(i):Fit() elseif self.pipBoxes[i] then self.pipBoxes[i]:Hide() end
+    end
+    local any = next(self.picked) ~= nil
+    -- For every pip there is one box, on the middle one: a box on each
+    -- would bury pips that sit close together.
+    local mid = math.ceil(n / 2)
+    for i = 0, math.max(n, #self.eachBoxes) do
+        local on
+        if i == 0 then on = layer and not each else on = i <= n and each and (self.picked[i] or not any and i == mid) end
+        if on then self:LayerBox(i):Fit() elseif self.eachBoxes[i] then self.eachBoxes[i]:Hide() end
+    end
+    local hint = ""
+    if pipsOn then
+        hint = any and "Drag it, or pull a corner. Ctrl + click picks several." or "Click a pip to change just that one."
+    elseif layer then
+        hint = not layer.show and "This layer is hidden. Click its eye to show it."
+            or each and (any and "Drag it, or pull it to any shape. Click an empty part for every pip." or "Pull it to change every pip's. Click a pip to change just that one's.")
+            or "Drag it, or pull it to any shape."
+    end
+    self.previewHint:SetText(hint)
+end
+
 -- Redraws the preview when the group's settings (or its number of pips)
 -- differ from what it last drew, or force is true.
 function Tab:RefreshPreview(force)
     local cfg = C()
     if not cfg or not self.previewHost then return end
     local n = PipCount()
-    local key = { cfg = cfg, n = n }
+    local key = { cfg = cfg, n = n, tab = self.subTab }
     if not force and self.previewDrawn and SameValue(self.previewDrawn, key) then return end
     self.previewDrawn = UI.Copy(key)
     AR.Try("draw the Pip Studio preview", function()
@@ -272,33 +449,55 @@ function Tab:RefreshPreview(force)
         end
         local bar = self.previewBar
         bar.config = d
-        local _, w, h = AP.Spots(d, n)
-        local pad = AP.Settings(d).backing.show and AP.Settings(d).backing.pad or 0
-        w, h = math.max(8, w + 2 * math.max(0, pad)), math.max(8, h + 2 * math.max(0, pad))
-        -- The game's own art reaches past its pip (shadows, glows).
-        if AP.BlizzardStyleFor(d) then w, h = w + AP.Settings(d).size * 0.5, h * 1.6 end
-        local scale = math.min(1.5, (EDIT_W - 24) / w, (PREVIEW_H - 24) / h)
-        bar.frame:SetScale(math.max(0.05, scale))
         local filled = math.min(n, math.max(1, math.floor(n * 0.6 + 0.5)))
-        bar.currentValue, bar.maxValue = filled, n
+        -- Half the pips with overcharge: the bar takes the stacks, two for
+        -- each pip, and shows two pips overcharged.
+        local most = n
+        if AR.UsesOverflow(d) and AR.GetResourceDef(d.resource).overflowHalf then filled, most = n + math.min(2, n), n * 2 end
+        bar.currentValue, bar.maxValue = filled, most
+        if not self.dragging then
+            local _, w, h = AP.Spots(d, n)
+            local pad = AP.BackingReach(AP.Settings(d).backing)
+            w, h = math.max(8, w + 2 * math.max(0, pad)), math.max(8, h + 2 * math.max(0, pad))
+            -- The game's own art reaches past its pip (shadows, glows).
+            if AP.BlizzardStyleFor(d) then w, h = w + AP.Settings(d).size * 0.5, h * 1.6 end
+            -- On Layers the chosen layer's box has to fit too. Elsewhere a
+            -- huge one is trimmed, and the pips keep their size.
+            local cx, cy = 0, 0
+            if self.subTab == LAYERS_TAB and self.layers:Layer() then
+                bar.frame:SetSize(math.max(8, select(2, AP.Spots(d, n))), math.max(8, select(3, AP.Spots(d, n))))
+                local l, r, t, b = -w / 2, w / 2, h / 2, -h / 2
+                local each = AP.IsEachLayer(self.layers:Layer())
+                bar.pipMax = n
+                for i = each and 1 or 0, each and n or 0 do
+                    local x, y, bw, bh, angle = self.layers:Rect(bar, i > 0 and i or nil)
+                    if x then
+                        if i == 0 then bw, bh = AV.TurnedBox(bw, bh, angle) end
+                        l, r, t, b = math.min(l, x - bw / 2), math.max(r, x + bw / 2), math.max(t, y + bh / 2), math.min(b, y - bh / 2)
+                    end
+                end
+                w, h, cx, cy = r - l, t - b, (l + r) / 2, (t + b) / 2
+            end
+            local scale = math.max(0.05, math.min(1.6, (EDIT_W - 48) / w, (PREVIEW_H - 48) / h))
+            bar.frame:SetScale(scale)
+            bar.previewShift = { -cx, -cy }
+        end
         bar:ApplyAll()
-        bar:UpdateValue(filled, n)
+        bar:UpdateValue(filled, most)
     end)
     self.previewNote:SetText(("%d pips%s"):format(n, AP.HasHandLayout(cfg, n) and ", placed by hand" or ""))
+    self:RefreshBoxes()
+end
+
+-- Returns the name of a set key's design.
+local function ArtName(key, none)
+    local set = key and AR.GetPipSet(key)
+    return set and (set.label or AR.PipSetText(set)) or none
 end
 
 --------------------------------------------------------------------------
--- Sub-tab: Art
+-- Tab: Basics
 --------------------------------------------------------------------------
-
--- The Pip art menu's choices: the sets of the theme picked in the Theme
--- menu (Tab.artFilter), keeping the one chosen now.
-local function ArtChoices()
-    local cfg = C()
-    local list = AR.PipSetChoices(Tab.artFilter, cfg and cfg.pipArt and cfg.pipArt.set)
-    if list[1] and list[1].value == "NONE" then list[1].text = "Plain squares (no art)" end
-    return list
-end
 
 -- Builds the Basics sub-tab: what the group shows and in which style.
 function Tab:BuildBasics(c)
@@ -315,7 +514,7 @@ function Tab:BuildBasics(c)
         Tab:Changed()
     end))
     UI.Tooltip(self.resource, "Resource", "The points this group shows. Only resources that count in points are listed; health, mana, energy and the like are bars, on the Resource Bars tab.")
-    self.style = Row(c, -44, "Style", UI.Segment(c, {
+    self.style, self.styleLabel = Row(c, -44, "Style", UI.Segment(c, {
         { value = "ICON", text = "Pip art" }, { value = "BLIZZARD", text = "Blizzard style" },
     }, function() return P().style == "BLIZZARD" and "BLIZZARD" or "ICON" end, function(v)
         local cfg = C()
@@ -327,74 +526,56 @@ function Tab:BuildBasics(c)
         if st and p.gap == AP.GAP_DEFAULT then p.gap = math.floor(st.gap * p.size + 0.5) end
         Tab:Changed()
     end, 130))
-    UI.Tooltip(self.style, "Style", "Pip art: each pip shows the art picked on Pip Art. Blizzard style: the game's own pips, rebuilt from the game's art so they take any size, shape and backing.")
+    UI.Tooltip(self.style, "Style", "Pip art: each pip shows the art picked on Pips. Blizzard style: the game's own pips, rebuilt from the game's art so they take any size, shape and backing.")
     -- Maelstrom Weapon: stacks 6 to 10 light the same five pips again.
     self.overflow = Track(UI.At(UI.Check(c, "Stacks 6 to 10 on the same pips", function() return P().overflow ~= false end, function(v)
         P().overflow = v and true or false
         Tab:Changed()
-    end), c, 164, -76))
+    end), c, 104, -42))
     UI.Tooltip(self.overflow, "Stacks 6 to 10 on the same pips", "On: five pips; stacks 6 to 10 light them again in a second appearance (the art's overflow sheet, or gold). Off: ten pips, one per stack.")
-    self.styleNote = UI.At(UI.Text(c, "", nil, UI.GOLD, INNER_W), c, 14, -110)
-end
-
--- Builds the Pip Art sub-tab: the picture each pip shows and how it plays.
-function Tab:BuildArt(c)
-    -- Theme narrows the Pip art menu; it is not saved.
-    Tab.artFilter = Tab.artFilter or "ALL"
-    self.artTheme = Row(c, -12, "Pip art", UI.Dropdown(c, 118, AR.PipThemeChoices, function() return Tab.artFilter end, function(v)
-        Tab.artFilter = v
-        if Tab.art and Tab.art.Refresh then Tab.art:Refresh() end
-    end, { menuWidth = 200, maxRows = 16 }))
-    UI.Tooltip(self.artTheme, "Theme", "Lists only the pip art of one theme (a set shows under its main theme and its second one), the sets with a different design on each pip, or pictures from the game. It does not change your pips.")
-    self.art = Track(UI.Dropdown(c, 216, ArtChoices, function()
-        local cfg = C()
-        local set = cfg and cfg.pipArt and cfg.pipArt.set
-        return AR.ValidPipSetKey(set) and set or "NONE"
+    -- Bone Shield: half the pips, lit a second time by the other half.
+    self.overHalf = Track(UI.At(UI.Check(c, "Overcharge the second half", function() return P().overflow == true end, function(v)
+        P().overflow = v and true or nil
+        Tab:Changed()
+    end), c, 104, -42))
+    UI.Tooltip(self.overHalf, "Overcharge the second half", "Off: one pip for each stack. On: half as many pips, and the second half of the stacks lights them again, overcharged: with 10 stacks, five pips, overcharged by stacks 6 to 10. The overcharge color is on Pips, under More.")
+    -- Death Knight runes in Blizzard style: follow the spec as the game
+    -- does, one color, two of each, or a color per rune.
+    self.runeColor, self.runeColorLabel = Row(c, -76, "Rune color", UI.Dropdown(c, 190, AP.RuneColorChoices, function()
+        return AP.RuneColorMode(C())
     end, function(v)
         local cfg = C()
         if not cfg then return end
-        cfg.pipArt.set = (v ~= "NONE") and v or nil
-        Tab:Changed()
-    end, { menuWidth = 440, maxRows = 18 }))
-    self.art:SetPoint("LEFT", self.artTheme, "RIGHT", 4, 0)
-    UI.Tooltip(self.art, "Pip art", "The picture each pip shows, one for full and one for empty. Painted sets fill and drain with their own animation. Any class can use any set.")
-    -- A short note on the chosen set.
-    self.setHint = UI.At(UI.Text(c, "", nil, UI.MUTED, INNER_W - 20), c, 14, -48)
-    self.animate = Track(UI.At(UI.Check(c, "Play animations", function() return P().animate ~= false end, function(v)
-        P().animate = v and true or false
-        Tab:Changed()
-    end), c, 14, -78))
-    UI.Tooltip(self.animate, "Play animations", "On: a pip fills, drains and rests with its art's animation, where the art has one. Off: a pip only swaps between its full and its empty picture.")
-    -- Painted art: an empty pip is the frame with a hollow middle, so a
-    -- dim grey copy of the full pip sits behind it unless this is off.
-    self.emptyBack = Track(UI.At(UI.Check(c, "Dim full picture behind empty pips", function() return P().emptyBack ~= false end, function(v)
-        P().emptyBack = v and true or false
-        Tab:Changed()
-    end), c, 14, -104))
-    UI.Tooltip(self.emptyBack, "Dim full picture behind empty pips", "Painted pip art draws an empty pip as its frame with a see-through middle. On: a dim grey copy of the full pip shows behind it, so empty pips read as solid. Off: empty pips are see-through in the middle.")
-    self.transition = Row(c, -134, "Game art pips fill with", UI.Dropdown(c, 220, AR.TransitionChoices, function()
-        local cfg = C()
-        return AR.PipTransition(cfg and cfg.pipArt)
-    end, function(v)
-        local cfg = C()
-        if not cfg then return end
-        cfg.pipArt.transition = v
+        local p = AP.Settings(cfg)
+        p.runeColor = (v ~= "SPEC") and v or nil
+        if v == "EACH" and type(p.runeColors) ~= "table" then
+            -- Start from what the runes show now.
+            local now = AP.SpecRuneColor()
+            if now == "Default" then now = "Blood" end
+            p.runeColors = { now, now, now, now, now, now }
+        end
         Tab:Changed()
     end))
-    UI.Tooltip(self.transition, "Game art pips fill with", "For pip art made from one of the game's still pictures: what plays when a pip fills or empties. Painted and animated sets have their own.")
-    -- Maelstrom Weapon: the overcharge color, and what it does to this art.
-    self.overColor, self.overColorLabel = Row(c, -164, "Overcharge color", UI.Swatch(c, function()
-        local col = AR.OverchargeColor(C())
-        return col[1], col[2], col[3], 1, col.class
-    end, function(r, g, b, _, cls)
-        local cfg = C()
-        if not cfg then return end
-        cfg.overchargeColor = NS.ClassColorTable(r, g, b, 1, cls)
-        Tab:Changed()
-    end))
-    UI.Tooltip(self.overColor, "Overcharge color", "Maelstrom Weapon: the color of a pip lit again by stacks 6 to 10. Art made with overcharge art takes it in its glow only; any other art is tinted whole.")
-    self.artNote = UI.At(UI.Text(c, "A pip is only ever full or empty. While Essence or a Rune recharges, the next pip pulses dimly instead of filling part way.", nil, UI.MUTED, INNER_W), c, 14, -198)
-    self.packNote = UI.At(UI.Text(c, "", nil, UI.RED, INNER_W), c, 14, -230)
+    UI.Tooltip(self.runeColor, "Rune color", "Follow my spec: red for Blood, blue for Frost, green for Unholy, as the game does, and it changes when you change spec. Two of each: two red, two blue and two green, in that order. A single color keeps every rune that color in any spec. Pick each rune: choose the color of each of the six runes below.")
+    self.runeEach = {}
+    local eachChoices = { { value = "Blood", text = "Red" }, { value = "Frost", text = "Blue" }, { value = "Unholy", text = "Green" } }
+    for i = 1, 6 do
+        local dd = Track(UI.Dropdown(c, 74, eachChoices, function()
+            local list = P().runeColors
+            return type(list) == "table" and list[i] or "Blood"
+        end, function(v)
+            local cfg = C()
+            if not cfg then return end
+            local p = AP.Settings(cfg)
+            p.runeColors = type(p.runeColors) == "table" and p.runeColors or {}
+            p.runeColors[i] = v
+            Tab:Changed()
+        end))
+        UI.At(dd, c, 104 + ((i - 1) % 3) * 80, -104 - math.floor((i - 1) / 3) * 26)
+        UI.Tooltip(dd, "Rune " .. i, "The color of rune " .. i .. ", counted from the first pip.")
+        self.runeEach[i] = dd
+    end
+    self.styleNote = UI.At(UI.Text(c, "", nil, UI.GOLD, COL_LW), c, COL_LX, -112)
 end
 
 -- Builds the Visibility sub-tab: the shared Visibility panel.
@@ -404,39 +585,117 @@ function Tab:BuildShowWhen(c)
 end
 
 --------------------------------------------------------------------------
--- Sub-tab: Size & Position
+-- Tab: Pips
+-- With no pip picked the settings are every pip's; with one or more picked
+-- they are theirs.
 --------------------------------------------------------------------------
 
-function Tab:BuildShape(c)
-    local function Px(v) return string.format("%d px", math.floor(v + 0.5)) end
-    local LW = 132
-    local function Row2(y, label, control)
-        Track(control)
-        return control, UI.Row(c, y, label, control, COL_LX, LW)
+-- A pip art row: the design small, its name and Change..., which opens the
+-- pip art gallery (Modules/Pips/Gallery.lua) for pips() or the group.
+local function PipArtRow(parent, pipsFn)
+    local row = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    row:SetSize(360, 40)
+    UI.Flat(row, { 0.03, 0.03, 0.04, 1 }, UI.PANEL_BORDER)
+    row.art = AP.Gallery.MakeArt(row, 34, -3)
+    row.art.main:ClearAllPoints()
+    row.art.main:SetPoint("LEFT", row, "LEFT", 5, 0)
+    row.change = UI.Button(row, 80, 22, "Change...")
+    row.change:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+    row.change:SetScript("OnClick", function()
+        local cfg = C()
+        if cfg then AP.Gallery:Open(cfg, pipsFn and pipsFn() or nil) end
+    end)
+    row.name = UI.Text(row, "", "GameFontHighlight")
+    row.name:SetPoint("LEFT", row, "LEFT", 48, 0)
+    row.name:SetPoint("RIGHT", row.change, "LEFT", -8, 0)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetWordWrap(false)
+    function row:Set(key, text)
+        local set = key and AR.GetPipSet(key)
+        AP.Gallery.Paint(self.art, set, 0)
+        self.name:SetText(text)
     end
-    UI.Section(c, "Size and shape", COL_LX, -12, COL_LW)
-    self.size = Row2(-38, "Pip size", UI.Slider(c, 148, AP.SIZE_MIN, AP.SIZE_MAX, 1,
-        function() return P().size or AP.SIZE_DEFAULT end,
-        function(v) P().size = v; Tab:Changed() end, Px))
-    UI.Tooltip(self.size, "Pip size", "Each pip is a square this many pixels on a side. A pip keeps its shape at any size.")
-    self.shape = Row2(-66, "Shape", UI.Dropdown(c, 190, function() return AP.SHAPES end,
-        function() return P().shape or "ROW" end,
-        function(v) P().shape = v; Tab:Changed() end))
-    UI.Tooltip(self.shape, "Shape", "How the pips are laid out. A shape places any number of pips, so when a talent gives you one more point the pips re-space themselves and the shape stays the same.")
-    self.gap, self.gapLabel = Row2(-94, "Space between pips", UI.Slider(c, 148, AP.GAP_MIN, AP.GAP_MAX, 1,
-        function() return P().gap or AP.GAP_DEFAULT end,
-        function(v) P().gap = v; Tab:Changed() end, Px))
-    UI.Tooltip(self.gap, "Space between pips", "Pixels between one pip and the next. Below 0 the pips overlap.")
-    self.radius, self.radiusLabel = Row2(-94, "Curve radius", UI.Slider(c, 148, AP.RADIUS_MIN, AP.RADIUS_MAX, 1,
-        function() return P().radius or AP.RADIUS_DEFAULT end,
-        function(v) P().radius = v; Tab:Changed() end, Px))
-    UI.Tooltip(self.radius, "Curve radius", "How big the arch, bowl or circle is: the distance from its middle to each pip's middle. It stays the same however many pips there are.")
-    self.span, self.spanLabel = Row2(-122, "How far round", UI.Slider(c, 148, AP.SPAN_MIN, AP.SPAN_MAX, 5,
-        function() return P().span or AP.SPAN_DEFAULT end,
-        function(v) P().span = v; Tab:Changed() end,
-        function(v) return string.format("%d°", math.floor(v + 0.5)) end))
-    UI.Tooltip(self.span, "How far round", "How much of a circle the arch or bowl covers. 180 is a semicircle; less is a gentler curve.")
-    self.extra = Track(UI.At(UI.Check(c, "Preview with the extra point", function()
+    return row
+end
+
+-- The ways pips move, with standing still among them: what used to be Play
+-- animations and Pip timing.
+local MOVES = {
+    { value = "STILL", text = "Still" }, { value = "TOGETHER", text = "Together" },
+    { value = "RIPPLE", text = "Ripple" }, { value = "LOOSE", text = "Loose" },
+}
+local SHAPE_TEXT = { ROW = "Row", COLUMN = "Column", DIAG_UP = "Rising", DIAG_DOWN = "Falling", ARCH = "Arch", BOWL = "Bowl", CIRCLE = "Circle" }
+
+function Tab:BuildPips(c)
+    local function Px(v) return string.format("%d px", math.floor(v + 0.5)) end
+    local function Shape() return P().shape or "ROW" end
+    local function Set() local cfg = C(); return cfg and AR.GetPipSet(cfg.pipArt and cfg.pipArt.set, cfg.pipArt) or nil end
+    self.pipsTitle = UI.At(UI.Text(c, "", "GameFontNormal"), c, 14, -14)
+    self.backToAll = UI.At(UI.Button(c, 130, 22, "Back to all pips"), c, INNER_W + 14 - 130, -9)
+    self.backToAll:SetScript("OnClick", function() Tab:PickNone() end)
+
+    -- Every pip.
+    local st = AV.PanelStack(c, 14, -42, INNER_W, 120)
+    self.allStack = st
+    self.artRow = PipArtRow(st)
+    st:Row("Art", self.artRow, { h = 48, showIf = function() return not Tab.gameStyle end })
+    self.setHint = st:Note("", { lines = 1, showIf = function() return (Tab.setHint:GetText() or "") ~= "" and not Tab.gameStyle end }).fs
+    local shapes = {}
+    for _, s in ipairs(AP.SHAPES) do shapes[#shapes + 1] = { value = s.value, text = SHAPE_TEXT[s.value] or s.text } end
+    self.shape = UI.Segment(st, shapes, Shape, function(v) P().shape = v; Tab:Changed() end, 76)
+    st:Row("Shape", self.shape, { tip = "How the pips are laid out. A shape places any number of pips, so when a talent gives you one more they re-space themselves." })
+    self.size = UI.Slider(st, 200, AP.SIZE_MIN, AP.SIZE_MAX, 1,
+        function() return P().size or AP.SIZE_DEFAULT end, function(v) P().size = v; Tab:Changed() end, Px)
+    st:Row("Size", self.size)
+    self.gap = UI.Slider(st, 200, AP.GAP_MIN, AP.GAP_MAX, 1,
+        function() return P().gap or AP.GAP_DEFAULT end, function(v) P().gap = v; Tab:Changed() end, Px)
+    st:Row("Space between", self.gap, { showIf = function() return not AP.IsRound(Shape()) end, tip = "Below 0 the pips overlap." })
+    self.radius = UI.Slider(st, 200, AP.RADIUS_MIN, AP.RADIUS_MAX, 1,
+        function() return P().radius or AP.RADIUS_DEFAULT end, function(v) P().radius = v; Tab:Changed() end, Px)
+    st:Row("Curve", self.radius, { showIf = function() return AP.IsRound(Shape()) end, tip = "How big the arch, bowl or circle is, from its middle to each pip's." })
+    self.span = UI.Slider(st, 200, AP.SPAN_MIN, AP.SPAN_MAX, 5,
+        function() return P().span or AP.SPAN_DEFAULT end, function(v) P().span = v; Tab:Changed() end,
+        function(v) return string.format("%d°", math.floor(v + 0.5)) end)
+    st:Row("How far round", self.span, { showIf = function() return Shape() == "ARCH" or Shape() == "BOWL" end, tip = "180 is half a circle; less is a gentler curve." })
+    self.move = UI.Segment(st, MOVES, function()
+        return P().animate == false and "STILL" or AR.PipTiming(P())
+    end, function(v)
+        local p = P()
+        p.animate = v ~= "STILL"
+        if v ~= "STILL" then p.timing = v ~= "TOGETHER" and v or nil end
+        Tab:Changed()
+    end, 90)
+    st:Row("Movement", self.move, { showIf = function() return not Tab.gameStyle end,
+        tip = "Together: every pip moves at once. Ripple: a wave runs along them. Loose: each a little off from the others. Still: no movement; a pip is only full or empty." })
+    self.packNote = st:Note("", { color = UI.RED, lines = 3, showIf = function() return (Tab.packNote:GetText() or "") ~= "" end }).fs
+    st:Fold("More", "pips")
+    self.overColor = UI.Swatch(st, function()
+        local col = AR.OverchargeColor(C())
+        return col[1], col[2], col[3], 1, col.class
+    end, function(r, g, b, _, cls)
+        local cfg = C()
+        if not cfg then return end
+        cfg.overchargeColor = NS.ClassColorTable(r, g, b, 1, cls)
+        Tab:Changed()
+    end)
+    st:Row("Overcharge", self.overColor, { showIf = function() return AR.UsesOverflow(C()) end,
+        tip = "Maelstrom Weapon: the color of a pip lit again by stacks 6 to 10. Art made with overcharge art takes it in its glow only; any other art is tinted whole." })
+    self.emptyBack = UI.Check(st, "Fill in the middle of empty pips", function() return P().emptyBack ~= false end, function(v)
+        P().emptyBack = v and true or false
+        Tab:Changed()
+    end)
+    UI.Tooltip(self.emptyBack, "Fill in the middle of empty pips", "On: a dim gray copy of the full pip shows in an empty one. Off: you can see through it.")
+    st:Line(self.emptyBack, { showIf = function() local s = Set(); return s ~= nil and s.flip ~= nil and not Tab.gameStyle end })
+    self.transition = UI.Dropdown(st, 220, AR.TransitionChoices, function()
+        local cfg = C()
+        return AR.PipTransition(cfg and cfg.pipArt)
+    end, function(v)
+        local cfg = C()
+        if cfg then cfg.pipArt.transition = v; Tab:Changed() end
+    end)
+    st:Row("Fills with", self.transition, { showIf = function() local s = Set(); return s ~= nil and s.still ~= nil and not Tab.gameStyle end,
+        tip = "What plays when one of the game's still pictures fills or empties." })
+    self.extra = UI.Check(st, "Show one more pip than you have", function()
         local cfg = C()
         return cfg and AP.previewExtra[cfg.id] == true
     end, function(v)
@@ -444,385 +703,172 @@ function Tab:BuildShape(c)
         if not cfg then return end
         AP.SetPreviewExtra(cfg.id, v)
         Tab:RefreshEditor()
-    end), c, COL_LX, -156))
-    UI.Tooltip(self.extra, "Preview with the extra point", "Shows one more pip than you have now, on screen and here, so you can see and place the point a talent adds without taking the talent. It ends when you leave this tab.")
-    self.handReset = UI.At(UI.Button(c, 220, 22, "Back to the shape"), c, COL_LX, -184)
-    self.handReset:SetScript("OnClick", function()
-        local cfg = C()
-        if not cfg then return end
-        AP.ClearHandLayout(cfg, PipCount())
-        Tab:Changed()
     end)
-    UI.Tooltip(self.handReset, "Back to the shape", "Forgets where you placed and sized the pips by hand for the number of pips showing now, and lays them out by the shape again.")
-    self.handResetAll = UI.At(UI.Button(c, 220, 22, "Back to the shape, every count"), c, COL_LX, -210)
-    self.handResetAll:SetScript("OnClick", function()
-        local cfg = C()
-        if not cfg then return end
-        AP.ClearHandLayout(cfg, nil)
-        Tab:Changed()
-    end)
-    UI.Tooltip(self.handResetAll, "Back to the shape, every count", "Forgets every hand-made layout of this group.")
-    self.handNote = UI.At(UI.Text(c, "", nil, UI.MUTED, COL_LW), c, COL_LX, -242)
-
-    -- Where the group sits: the shared Position panel, saved at once.
-    self.placePanel = Track(AV.BuildSizePosition(c, COL_RX, -12, {
-        getCfg = C, changed = function() Tab:Changed() end, width = COL_RW, labelW = 110, sliderW = 150, noun = "group",
-        size = false, layer = true,
-        position = {
-            excludeFrame = function() local cfg = C(); local bar = cfg and AP.Live(cfg.id); return bar and bar.frame end,
-        },
-    }))
-    self.layerMenu = self.placePanel.layer
-end
-
--- The note about hand-made layouts, for the chosen group.
-local function HandNoteText(cfg, n)
-    local lines = { "To place pips by hand, turn on Move mode and tick Move individual pips: drag a pip to move it, or its corner to size it. The whole group drags as one with that unticked." }
-    local counts = AP.HandLayoutCounts(cfg)
-    if #counts > 0 then
-        local parts = {}
-        for _, k in ipairs(counts) do parts[#parts + 1] = tostring(k) end
-        lines[#lines + 1] = ("Placed by hand for: %s pips. Other counts use the shape."):format(table.concat(parts, ", "))
-    end
-    if AP.CanHaveExtraPoint(cfg.resource) then
-        lines[#lines + 1] = ("Talents can change how many %s you have. A hand-made layout only fits the number of pips it was made with, so it is kept one per count: make one for %d, then tick Preview with the extra point and make one for %d. A shape needs no second setup."):format(AR.ResourceLabel(cfg.resource), n, n + 1)
-    end
-    return table.concat(lines, "\n\n")
-end
-
---------------------------------------------------------------------------
--- Sub-tab: Each Pip
--- Pick one pip, several or all of them, then move, size or give them
--- their own art together. Places and sizes are kept for the number of
--- pips showing now (see Layout.lua); art is kept per pip position.
---------------------------------------------------------------------------
-
-Tab.picked = {}
-
--- Returns the picked pips' numbers for n pips, in order.
-local function Picked(n)
-    local out = {}
-    for i = 1, n do if Tab.picked[i] then out[#out + 1] = i end end
-    return out
-end
-
--- Moves the picked pips by dx, dy pixels and sizes them by a factor.
-function Tab:NudgePicked(dx, dy, factor)
-    local cfg = C()
-    if not cfg then return end
-    local n = PipCount()
-    for _, i in ipairs(Picked(n)) do
-        local x, y, s = AP.PipPlace(cfg, n, i)
-        local moved = (dx or 0) ~= 0 or (dy or 0) ~= 0
-        AP.SetPipPlace(cfg, n, i, moved and x + dx or nil, moved and y + dy or nil, s * (factor or 1))
-    end
-    self:Changed()
-end
-
--- Gives the picked pips their own art (a set key), or the group's (nil).
-function Tab:SetPickedArt(key)
-    local cfg = C()
-    if not cfg then return end
-    local pa = cfg.pipArt
-    if type(pa.slots) ~= "table" then pa.slots = {} end
-    for _, i in ipairs(Picked(PipCount())) do pa.slots[i] = key end
-    pa.mix = next(pa.slots) ~= nil or nil
-    if not pa.mix then pa.slots = nil end
-    self:Changed()
-end
-
-function Tab:BuildEach(c)
-    UI.At(UI.Text(c, "Pips", nil, UI.LABEL), c, 14, -18)
-    self.eachPips = {}
-    for i = 1, AP.MAX_PIPS do
-        local b = UI.Button(c, 30, 30, tostring(i))
-        b:SetPoint("TOPLEFT", c, "TOPLEFT", 64 + ((i - 1) % 12) * 34, -10 - math.floor((i - 1) / 12) * 34)
+    UI.Tooltip(self.extra, "Show one more pip than you have", "To see and place the one a talent adds, without taking the talent. It ends when you leave this page.")
+    st:Line(self.extra, { showIf = function() local cfg = C(); return cfg ~= nil and AP.CanHaveExtraPoint(cfg.resource) end })
+    self.scaleAll = CreateFrame("Frame", nil, st)
+    self.scaleAll:SetSize(200, 22)
+    local function Scale(text, x, factor)
+        local b = UI.At(UI.Button(self.scaleAll, 90, 22, text), self.scaleAll, x, 0)
         b:SetScript("OnClick", function()
-            Tab.picked[i] = not Tab.picked[i] or nil
-            Tab:RefreshEach()
+            local cfg = C()
+            if cfg and AP.ScaleAll(cfg, factor) ~= 1 then Tab:Changed() end
         end)
-        UI.Tooltip(b, "Pip " .. i, "Click to pick or unpick this pip. Pick as many as you like; the controls below change them together.")
-        self.eachPips[i] = b
-    end
-    self.pickAll = UI.At(UI.Button(c, 70, 22, "All"), c, 64, -50)
-    self.pickAll:SetScript("OnClick", function()
-        for i = 1, PipCount() do Tab.picked[i] = true end
-        Tab:RefreshEach()
-    end)
-    self.pickNone = UI.Button(c, 70, 22, "None")
-    self.pickNone:SetPoint("LEFT", self.pickAll, "RIGHT", 6, 0)
-    self.pickNone:SetScript("OnClick", function() Tab.picked = {}; Tab:RefreshEach() end)
-    self.pickedNote = UI.Text(c, "", nil, UI.MUTED)
-    self.pickedNote:SetPoint("LEFT", self.pickNone, "RIGHT", 12, 0)
-
-    UI.At(UI.Text(c, "Move", nil, UI.LABEL), c, 14, -98)
-    local function Step() return (type(IsShiftKeyDown) == "function" and IsShiftKeyDown()) and 10 or 1 end
-    local function Arrow(text, dx, dy, x, y)
-        local b = UI.At(UI.Button(c, 56, 22, text), c, x, y)
-        b:SetScript("OnClick", function() Tab:NudgePicked(dx * Step(), dy * Step()) end)
-        UI.Tooltip(b, text, "Moves the picked pips 1 pixel (10 with Shift held).")
         return b
     end
-    self.eachButtons = {
-        Arrow("Up", 0, 1, 124, -84), Arrow("Left", -1, 0, 64, -108), Arrow("Right", 1, 0, 184, -108), Arrow("Down", 0, -1, 124, -132),
-    }
-    UI.At(UI.Text(c, "Size", nil, UI.LABEL), c, 270, -98)
-    local smaller = UI.At(UI.Button(c, 70, 22, "Smaller"), c, 310, -94)
-    smaller:SetScript("OnClick", function() Tab:NudgePicked(0, 0, 1 / 1.05) end)
-    local bigger = UI.Button(c, 70, 22, "Bigger")
-    bigger:SetPoint("LEFT", smaller, "RIGHT", 6, 0)
-    bigger:SetScript("OnClick", function() Tab:NudgePicked(0, 0, 1.05) end)
-    UI.Tooltip(smaller, "Smaller", "Makes the picked pips 5% smaller. They stay square.")
-    UI.Tooltip(bigger, "Bigger", "Makes the picked pips 5% bigger. They stay square.")
-    self.eachButtons[#self.eachButtons + 1] = smaller
-    self.eachButtons[#self.eachButtons + 1] = bigger
-    self.eachPlace = UI.At(UI.Text(c, "", nil, UI.MUTED, INNER_W - 300), c, 310, -124)
-    self.eachReset = UI.Button(c, 90, 22, "Reset pips")
-    self.eachReset:SetPoint("LEFT", bigger, "RIGHT", 12, 0)
+    self.scaleDown, self.scaleUp = Scale("Smaller", 0, 1 / 1.05), Scale("Bigger", 96, 1.05)
+    st:Row("With its layers", self.scaleAll, { h = 28, tip = "Resizes the pips and all their layers as one picture." })
+    st:EndFold()
+    -- What was changed by hand, with a way back.
+    self.handReset = UI.Button(st, 230, 22, "Put every pip back in the shape")
+    self.handReset:SetScript("OnClick", function()
+        local cfg = C()
+        if cfg then AP.ClearHandLayout(cfg, PipCount()); Tab:Changed() end
+    end)
+    st:Row(nil, self.handReset, { h = 28, showIf = function() local cfg = C(); return cfg ~= nil and AP.HasHandLayout(cfg, PipCount()) end })
+    self.sameArt = UI.Button(st, 230, 22, "Give every pip the same art")
+    self.sameArt:SetScript("OnClick", function()
+        local cfg = C()
+        if cfg then cfg.pipArt.slots, cfg.pipArt.mix = nil, nil; Tab:Changed() end
+    end)
+    st:Row(nil, self.sameArt, { h = 28, showIf = function() local cfg = C(); return cfg ~= nil and cfg.pipArt.mix == true and type(cfg.pipArt.slots) == "table" and next(cfg.pipArt.slots) ~= nil end })
+    self.handNote = st:Note("", { lines = 2, showIf = function() return (Tab.handNote:GetText() or "") ~= "" end }).fs
+
+    -- The picked ones.
+    local one = AV.PanelStack(c, 14, -42, INNER_W, 120)
+    self.oneStack = one
+    self.eachArt = PipArtRow(one, function() return Picked(PipCount()) end)
+    one:Row("Art", self.eachArt, { h = 48, showIf = function() return not Tab.gameStyle and Set() ~= nil end })
+    one:Note("Give the group some art first, then any pip can have its own.", { lines = 1, showIf = function() return not Tab.gameStyle and Set() == nil end })
+    local function First() return Picked(PipCount())[1] end
+    self.eachSize = UI.Slider(one, 200, AP.SCALE_MIN * 100, AP.SCALE_MAX * 100, 5, function()
+        local cfg, i = C(), First()
+        return cfg and i and math.floor(select(3, AP.PipPlace(cfg, PipCount(), i)) * 100 + 0.5) or 100
+    end, function(v)
+        local cfg, n = C(), PipCount()
+        if not cfg then return end
+        for _, i in ipairs(Picked(n)) do AP.SetPipPlace(cfg, n, i, nil, nil, v / 100) end
+        Tab:Changed()
+    end, function(v) return string.format("%d%%", math.floor(v + 0.5)) end)
+    one:Row("Size", self.eachSize, { tip = "Compared with the group's pips. Everything on a pip grows with it." })
+    self.eachPlace = CreateFrame("Frame", nil, one)
+    self.eachPlace:SetSize(360, 22)
+    self.eachPlace.text = UI.Text(self.eachPlace, "", "GameFontHighlightSmall")
+    self.eachPlace.text:SetPoint("LEFT", self.eachPlace, "LEFT", 0, 0)
+    self.eachReset = UI.Button(self.eachPlace, 100, 20, "Put it back")
+    self.eachReset:SetPoint("LEFT", self.eachPlace.text, "RIGHT", 12, 0)
     self.eachReset:SetScript("OnClick", function()
-        local cfg = C()
+        local cfg, n = C(), PipCount()
         if not cfg then return end
-        AP.ClearHandLayout(cfg, PipCount())
+        for _, i in ipairs(Picked(n)) do AP.ClearPipPlace(cfg, n, i) end
         Tab:Changed()
     end)
-    UI.Tooltip(self.eachReset, "Reset pips", "Puts every pip back where the shape places it, at the group's size, for the number of pips showing now. Their own art stays (Every pip same as the group takes that off).")
-
-    self.eachArt = UI.Dropdown(c, 360, function()
-        local list = { { value = "SAME", text = "Same as the group" } }
-        for _, e in ipairs(AR.PipSetChoices()) do
-            if e.value ~= "NONE" then list[#list + 1] = e end
-        end
-        return list
-    end, function()
-        local cfg = C()
-        local picked = Picked(PipCount())
-        local slots = cfg and cfg.pipArt and cfg.pipArt.mix and cfg.pipArt.slots or {}
-        local key = picked[1] and slots[picked[1]] or nil
-        for _, i in ipairs(picked) do if slots[i] ~= key then return nil end end
-        return AR.ValidPipSetKey(key) and key or "SAME"
-    end, function(v) Tab:SetPickedArt(v ~= "SAME" and v or nil) end, { menuWidth = 440, maxRows = 16 })
-    Track(self.eachArt)
-    self.eachArtLabel = UI.Row(c, -170, "Art for the picked pips", self.eachArt, 14, 150)
-    UI.Tooltip(self.eachArt, "Art for the picked pips", "Gives the picked pips art of their own, in place of the group's. Same as the group puts them back. The art belongs to the pip's position (pip 3 stays pip 3 whatever the number of pips).")
-    self.eachNote = UI.At(UI.Text(c, "", nil, UI.MUTED, INNER_W), c, 14, -204)
-    self.eachClearArt = UI.At(UI.Button(c, 220, 22, "Every pip same as the group"), c, 14, -262)
-    self.eachClearArt:SetScript("OnClick", function()
-        local cfg = C()
-        if not cfg then return end
-        cfg.pipArt.slots, cfg.pipArt.mix = nil, nil
-        Tab:Changed()
-    end)
-end
-
-function Tab:RefreshEach()
-    if not self.eachPips then return end
-    local cfg = C()
-    if not cfg then return end
-    local n = PipCount()
-    for i = n + 1, AP.MAX_PIPS do self.picked[i] = nil end
-    local picked = Picked(n)
-    local slots = cfg.pipArt.mix and cfg.pipArt.slots or {}
-    for i, b in ipairs(self.eachPips) do
-        b:SetShown(i <= n)
-        b:SetSelected(self.picked[i] == true)
-    end
-    self.pickedNote:SetText(#picked == 0 and "Pick one or more pips." or (#picked == n and "All picked." or (#picked .. " picked.")))
-    for _, b in ipairs(self.eachButtons) do if #picked > 0 then b:Enable() else b:Disable() end end
-    self.eachReset:SetEnabled(AP.HasHandLayout(cfg, n))
-    if #picked == 1 then
-        local x, y, s = AP.PipPlace(cfg, n, picked[1])
-        self.eachPlace:SetText(("Pip %d: %d right, %d up of the middle, %d%% size."):format(picked[1], math.floor(x + 0.5), math.floor(y + 0.5), math.floor(s * 100 + 0.5)))
-    else
-        self.eachPlace:SetText("")
-    end
-    local hasSet = AR.GetPipSet(cfg.pipArt.set, cfg.pipArt) ~= nil
-    self.eachArt:SetAlpha((hasSet and #picked > 0) and 1 or 0.4)
-    self.eachArt:Refresh()
-    local lines = { ("Moving or sizing a pip here is the same as dragging it in Move mode: it is kept for %d pips, the number showing now. Reset pips (or Back to the shape on Size & Position) undoes it. A pip that is only sized stays on the shape, so Space between pips still spaces it."):format(n) }
-    if not hasSet then lines[#lines + 1] = "Pips can have their own art once the group has art (the Pip Art sub-tab); plain squares have none to swap." end
-    self.eachNote:SetText(table.concat(lines, "\n\n"))
-    if next(slots) then self.eachClearArt:Enable() else self.eachClearArt:Disable() end
-end
-
---------------------------------------------------------------------------
--- Sub-tab: Backing
---------------------------------------------------------------------------
-
-function Tab:BuildBacking(c)
-    self.backingShow = Track(UI.At(UI.Check(c, "Show a backing", function() return P().backing and P().backing.show end, function(v)
-        local b = P().backing
-        if not b then return end
-        b.show = v and true or false
-        Tab:Changed()
-    end), c, 14, -12))
-    UI.Tooltip(self.backingShow, "Show a backing", "Art behind the pips, such as a stone slab the row sits on or a socket behind each pip. It is not part of any pip.")
-    self.backingPad = Track(UI.Slider(c, 200, AP.BACKING_PAD_MIN, AP.BACKING_PAD_MAX, 1,
-        function() return (P().backing and P().backing.pad) or AP.BACKING_PAD_DEFAULT end,
-        function(v) local b = P().backing; if b then b.pad = v; Tab:Changed() end end,
-        function(v) return string.format("%d px", math.floor(v + 0.5)) end))
-    self.backingPad:SetPoint("TOPLEFT", c, "TOPLEFT", 350, -10)
-    self.backingPadLabel = UI.At(UI.Text(c, "Reaches past the pips by", nil, UI.LABEL), c, 180, -14)
-    UI.Tooltip(self.backingPad, "Reaches past the pips by", "How far the backing behind the whole group reaches beyond the outermost pips on every side. Below 0 it stops short of them.")
-    -- Moves the backing (not the pips): sideways and up or down.
-    local function Px(v) return string.format("%d px", math.floor(v + 0.5)) end
-    local function MoveSlider(field)
-        local sl = Track(UI.Slider(c, 84, -AP.BACKING_MOVE_MAX, AP.BACKING_MOVE_MAX, 1,
-            function() return (P().backing and P().backing[field]) or 0 end,
-            function(v) local b = P().backing; if b then b[field] = v; Tab:Changed() end end, Px))
-        -- A wider value box, so "-60 px" shows whole.
-        sl.box:SetWidth(56)
-        return sl
-    end
-    self.backingMoveLabel = UI.At(UI.Text(c, "Move it: across", nil, UI.LABEL), c, 250, -44)
-    self.backingMoveX = MoveSlider("x")
-    self.backingMoveX:SetPoint("TOPLEFT", c, "TOPLEFT", 350, -38)
-    self.backingMoveYLabel = UI.At(UI.Text(c, "up", nil, UI.LABEL), c, 504, -44)
-    self.backingMoveY = MoveSlider("y")
-    self.backingMoveY:SetPoint("TOPLEFT", c, "TOPLEFT", 526, -38)
-    self.backingMoveReset = UI.At(UI.Button(c, 50, 20, "Reset"), c, 680, -38)
-    self.backingMoveReset:SetScript("OnClick", function()
-        local b = P().backing
-        if not b then return end
-        b.x, b.y = 0, 0
-        Tab:Changed()
-    end)
-    UI.Tooltip(self.backingMoveReset, "Reset", "Puts the backing back on the pips (across 0, up 0). Its size and art stay.")
-    local moveTip = "Moves the backing, not the pips, up to " .. AP.BACKING_MOVE_MAX .. " px each way: for example, move it down so the pips pop out of its top. Across: below 0 moves it left. Up: below 0 moves it down."
-    UI.Tooltip(self.backingMoveX, "Move the backing across", moveTip)
-    UI.Tooltip(self.backingMoveY, "Move the backing up", moveTip)
-    self.backingSource = Track(UI.At(UI.Segment(c, {
-        { value = "NYX", text = "Nyx backings" }, { value = "ART", text = "Any picture" },
-    }, function() return P().backing and P().backing.source or "NYX" end, function(v)
-        local b = P().backing
-        if not b then return end
-        b.source = v
-        b.show = true
-        Tab:Changed()
-    end, 110), c, 14, -40))
-
-    -- Nyx backings: the materials, then what goes where.
-    local nyx = CreateFrame("Frame", nil, c)
-    nyx:SetPoint("TOPLEFT", c, "TOPLEFT", 0, -66)
-    nyx:SetSize(INNER_W, PANEL_H - 66)
-    self.nyxBox = nyx
-    self.nyxThumbs = {}
-    local perRow, cellW = 7, math.floor(INNER_W / 7)
-    for i, m in ipairs(AP.NYX_BACKINGS) do
-        local col, row = (i - 1) % perRow, math.floor((i - 1) / perRow)
-        local b = CreateFrame("Button", nil, nyx, "BackdropTemplate")
-        b:SetSize(cellW - 4, 52)
-        b:SetPoint("TOPLEFT", nyx, "TOPLEFT", 14 + col * cellW, -row * 56)
-        UI.Flat(b, { 0.05, 0.05, 0.07, 1 }, UI.BORDER)
-        b.pic = b:CreateTexture(nil, "ARTWORK")
-        b.pic:SetSize(34, 34)
-        b.pic:SetPoint("TOP", b, "TOP", 0, -3)
-        b.pic:SetTexture(AP.NyxBackingPath(m.key, "Circle"))
-        b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        b.label:SetPoint("BOTTOM", b, "BOTTOM", 0, 3)
-        b.label:SetWidth(cellW - 6)
-        b.label:SetWordWrap(false)
-        b.label:SetText(m.label)
-        b.key = m.key
-        b:SetScript("OnClick", function()
-            local bk = P().backing
-            if not bk then return end
-            bk.nyx, bk.source, bk.show = m.key, "NYX", true
-            Tab:Changed()
-        end)
-        UI.Tooltip(b, m.label, m.asym and "This one is uneven on purpose: it is never turned or flipped, so its slab goes only behind a row." or "Click to use it.")
-        self.nyxThumbs[i] = b
-    end
-    local y = -116
-    self.backingGroup = Row(nyx, y, "Behind the group", UI.Segment(nyx, {
-        { value = "NONE", text = "None" }, { value = "SLAB", text = "Slab" },
-        { value = "CIRCLE", text = "Circle" }, { value = "DOME", text = "Dome" },
-    }, function() return P().backing and P().backing.group or "SLAB" end, function(v)
-        local b = P().backing
-        if b then b.group = v; Tab:Changed() end
-    end, 70))
-    UI.Tooltip(self.backingGroup, "Behind the group", "One piece behind all the pips. Slab: a plaque that stretches to any number of pips (stands on end for a column). Circle: one round piece, for pips in a circle. Dome: a half circle, flat edge down, for an arch.")
-    self.backingEach = Row(nyx, y - 28, "Behind each pip", UI.Segment(nyx, {
-        { value = "NONE", text = "None" }, { value = "CIRCLE", text = "Circle" }, { value = "DOME", text = "Dome" },
-    }, function() return P().backing and P().backing.each or "NONE" end, function(v)
-        local b = P().backing
-        if b then b.each = v; Tab:Changed() end
-    end, 70))
-    UI.Tooltip(self.backingEach, "Behind each pip", "A socket behind every pip: a circle, or a dome the pip sits in. Can go with a piece behind the group.")
-    self.backingEachSize, self.backingEachSizeLabel = Row(nyx, y - 56, "Size behind each pip", UI.Slider(nyx, 200, AP.BACKING_EACH_MIN * 100, AP.BACKING_EACH_MAX * 100, 5,
-        function() return math.floor(((P().backing and P().backing.eachSize) or AP.BACKING_EACH_DEFAULT) * 100 + 0.5) end,
-        function(v) local b = P().backing; if b then b.eachSize = v / 100; Tab:Changed() end end,
-        function(v) return string.format("%d%%", math.floor(v + 0.5)) end))
-    self.backingTintOn = Track(UI.At(UI.Check(nyx, "Tint", function() return P().backing and P().backing.tint ~= nil end, function(v)
-        local b = P().backing
-        if not b then return end
-        b.tint = v and { 1, 1, 1 } or nil
-        Tab:Changed()
-    end), nyx, 14, y - 86))
-    UI.Tooltip(self.backingTintOn, "Tint", "Off: the backing shows its painted colors. On: the color below is mixed into it.")
-    self.backingTint = Track(UI.Swatch(nyx, function()
-        local t = P().backing and P().backing.tint or { 1, 1, 1 }
-        return t[1], t[2], t[3], 1, t.class
-    end, function(r, g, b, _, cls)
-        local bk = P().backing
-        if not bk then return end
-        bk.tint = { r, g, b, class = cls and true or nil }
-        Tab:Changed()
-    end))
-    self.backingTint:SetPoint("TOPLEFT", nyx, "TOPLEFT", 164, y - 84)
-    self.nyxNote = UI.At(UI.Text(nyx, "", nil, UI.MUTED, INNER_W - 28), nyx, 14, y - 114)
-
-    self.backingDesigner = AV.UI.ArtDesigner(c, {
-        get = function() return P().backing and P().backing.art end,
-        set = function(art)
-            local b = P().backing
-            if not b then return end
-            b.art = art
-            -- Picking a picture turns the backing on.
-            if art then b.show, b.source = true, "ART" end
-        end,
-        changed = function() Tab:Changed() end,
-        defaults = function() return AV.CreateDefaultArtLayerConfig() end,
-        target = function()
-            local cfg = C()
-            local t = { name = "backing" }
-            if cfg then
-                local _, w, h = AP.Spots(cfg, PipCount())
-                local pad = AP.Settings(cfg).backing.pad
-                t.width, t.height = math.max(8, w + 2 * pad), math.max(8, h + 2 * pad)
+    one:Row("Place", self.eachPlace)
+    one:Fold("Exact numbers", "pip")
+    local nums = CreateFrame("Frame", nil, one)
+    nums:SetSize(200, 22)
+    self.eachNums = {}
+    for k, label in ipairs({ "X", "Y" }) do
+        UI.At(UI.Text(nums, label, nil, UI.LABEL), nums, (k - 1) * 80, -4)
+        local e = UI.Edit(nums, 52, function()
+            local cfg, i = C(), First()
+            return cfg and i and math.floor(select(k, AP.PipPlace(cfg, PipCount(), i)) + 0.5) or ""
+        end, function(v)
+            local cfg, n, i = C(), PipCount(), First()
+            if not (cfg and i) then return end
+            local x, y = AP.PipPlace(cfg, n, i)
+            local dx, dy = k == 1 and v - x or 0, k == 2 and v - y or 0
+            for _, j in ipairs(Picked(n)) do
+                local jx, jy = AP.PipPlace(cfg, n, j)
+                AP.SetPipPlace(cfg, n, j, jx + dx, jy + dy, nil)
             end
-            return t
-        end,
-        x = 14, y = -70, w = INNER_W, h = PANEL_H - 70 - 12,
-        columns = 6, rows = 2,
-        look = true, defaultBlend = "BLEND",
-        forgetOnRemove = true,
-        note = "Any picture can be a backing. Pip art itself is picked on the Pip Art sub-tab.",
-    })
+            Tab:Changed()
+        end, { numeric = true })
+        UI.At(e, nums, (k - 1) * 80 + 16, 0)
+        self.eachNums[k] = e
+        one.controls[#one.controls + 1] = e
+    end
+    UI.Tooltip(self.eachNums[1], "Across", "Pixels from the middle of the group. Below 0 is left.")
+    UI.Tooltip(self.eachNums[2], "Up", "Pixels above the middle of the group. Below 0 is down.")
+    one:Row("Pixels", nums)
+    one:EndFold()
 end
 
--- Shows the Nyx backings or the picture designer, by the backing's
--- source, and marks the chosen material.
-function Tab:RefreshBacking(p)
-    local b = p.backing
-    local isNyx = b.source == "NYX"
-    self.nyxBox:SetShown(isNyx)
-    if self.backingDesigner and self.backingDesigner.frame then self.backingDesigner.frame:SetShown(not isNyx) end
-    for _, t in ipairs(self.nyxThumbs) do
-        local on = t.key == b.nyx
-        UI.Flat(t, on and UI.SELECTED_BG or { 0.05, 0.05, 0.07, 1 }, on and UI.SELECTED_BORDER or UI.BORDER)
-        t.label:SetTextColor(on and 1 or 0.8, on and 1 or 0.8, on and 1 or 0.8)
+-- Redraws the Pips tab.
+function Tab:RefreshPips(cfg, n)
+    local picked = Picked(n)
+    local any = #picked > 0
+    self.pipsTitle:SetText(not any and ("All %d pips"):format(n) or #picked == 1 and ("Pip %d"):format(picked[1]) or "Pips " .. table.concat(picked, ", "))
+    self.backToAll:SetShown(any)
+    self.allStack:SetShown(not any)
+    self.oneStack:SetShown(any)
+    local groupArt = cfg.pipArt and cfg.pipArt.set
+    if any then
+        local slots = cfg.pipArt.mix and cfg.pipArt.slots or {}
+        local key, mixed = slots[picked[1]], false
+        for _, i in ipairs(picked) do if slots[i] ~= key then mixed = true end end
+        self.eachArt:Set(not mixed and (key or groupArt) or nil, mixed and "Different ones" or ArtName(key, "Same as the others"))
+        local moved = false
+        for _, i in ipairs(picked) do moved = moved or AP.HasPipPlace(cfg, n, i) end
+        self.eachPlace.text:SetText(moved and "Set by hand" or "Where the shape puts it")
+        self.eachReset:SetShown(moved)
+        self.oneStack:Refresh()
+        return
     end
-    local each = b.each ~= "NONE"
-    self.backingEachSize:SetAlpha(each and 1 or 0.4)
-    self.backingEachSizeLabel:SetAlpha(each and 1 or 0.4)
-    self.backingTint:SetAlpha(b.tint and 1 or 0.4)
-    self.backingPad:SetAlpha((b.show and (not isNyx or b.group ~= "NONE")) and 1 or 0.4)
-    for _, x in ipairs({ self.backingMoveX, self.backingMoveY, self.backingMoveLabel, self.backingMoveYLabel }) do x:SetAlpha(b.show and 1 or 0.4) end
-    self.backingMoveReset:SetEnabled(b.show and ((b.x or 0) ~= 0 or (b.y or 0) ~= 0))
-    local m = AP.NyxBacking(b.nyx)
-    local note = "The pips sit on the plain middle of each piece. Shapes and hand-moved pips work with all of them: a circle of pips inside one Circle, an arch over a Dome, or a socket behind each pip."
-    if m and m.asym then note = m.label .. " is uneven on purpose and is never turned or flipped, so its slab goes only behind a row; on a column, use a Circle or Dome behind each pip." end
-    self.nyxNote:SetText(note)
+    self.artRow:Set(groupArt, ArtName(groupArt, "Plain squares"))
+    local set = cfg and AR.GetPipSet(groupArt)
+    local tip = set and AR.PipSetTip(set)
+    self.setHint:SetText(tip and tip:gsub("\n", " ") or "")
+    -- The art pack note, as on the Resource Bars tab.
+    local pack = ""
+    if AR.PipArtNeedsPack(cfg.pipArt) and not (AR.EnsurePipPack() or AR.PipPackLoaded()) then
+        pack = AR.pipPackWhy == "DISABLED"
+            and "The NyxStudio Resource Art addon is turned off, so this art shows blank pips. Turn it on in the AddOns list, then restart the game."
+            or "This art needs the NyxStudio Resource Art addon (a separate download), so it shows blank pips for now. Install it, then restart the game."
+    end
+    self.packNote:SetText(pack)
+    -- Pips placed by hand fit one number of pips.
+    local counts, parts = AP.HandLayoutCounts(cfg), {}
+    for _, k in ipairs(counts) do parts[#parts + 1] = tostring(k) end
+    self.handNote:SetText(#parts > 0 and AP.CanHaveExtraPoint(cfg.resource)
+        and ("Placed by hand for %s pips. With any other number they follow the shape, until you place those too."):format(table.concat(parts, " and ")) or "")
+    self.allStack:Refresh()
+end
+
+--------------------------------------------------------------------------
+-- Tab: Layers (Shared/LayersPanel.lua)
+--------------------------------------------------------------------------
+
+function Tab:BuildLayers(c)
+    self.layers = AV.UI.LayersPanel(c, {
+        x = 14, y = -12, w = INNER_W, h = PANEL_H - 24,
+        noun = "pips", title = "Your pips",
+        get = function() return P().backing end,
+        set = function(b) local cfg = C(); if cfg then AP.Settings(cfg).backing = b or { split = true, empty = true }; AP.Settings(cfg) end end,
+        changed = function() Tab:Changed() end,
+        chosen = function() Tab.picked = {}; Tab:RefreshPreview(true) end,
+        id = function() return Tab.selectedId end,
+        forWhat = function() local cfg = C(); return cfg and cfg.name or "" end,
+        owner = function() local cfg = C(); return cfg and AP.Live(cfg.id) end,
+        rect = function(bar, l) return AP.GroupBackingRect(bar, bar.pipMax or PipCount(), l) end,
+        redraw = function(bar) bar:ApplyPipBacking() end,
+        padMin = AP.BACKING_PAD_MIN, padMax = AP.BACKING_PAD_MAX, padDefault = AP.BACKING_PAD_DEFAULT,
+        -- A slab that is never turned shows behind a level row only.
+        upright = function()
+            local cfg = C()
+            local spots, w, h = AP.Spots(cfg, PipCount())
+            return h > w or AP.SlantedLine(spots) ~= nil
+        end,
+        pips = {
+            count = PipCount,
+            picked = function() return Picked(PipCount()) end,
+            pick = function(list)
+                Tab.picked = {}
+                for _, i in ipairs(list) do Tab.picked[i] = true end
+                Tab:RefreshBoxes()
+            end,
+        },
+    })
 end
 
 --------------------------------------------------------------------------
@@ -831,6 +877,7 @@ end
 
 function Tab:ShowSubTab(i)
     self.subTab = i
+    self.picked = {}
     for k, c in ipairs(self.subPanels) do c:SetShown(k == i) end
     self:RefreshEditor()
 end
@@ -841,73 +888,58 @@ function Tab:RefreshEditor()
     local cfg = C()
     self.editor:SetShown(cfg ~= nil)
     self.noGroup:SetShown(cfg == nil)
+    self.hideBlizzard:Refresh()
     if not cfg then return end
-    local p = AP.Settings(cfg)
-    UI.Refresh(self.controls)
-    local round = AP.IsRound(p.shape)
-    local curved = p.shape == "ARCH" or p.shape == "BOWL"
-    self.gap:SetShown(not round); self.gapLabel:SetShown(not round)
-    self.radius:SetShown(round); self.radiusLabel:SetShown(round)
-    self.span:SetShown(curved); self.spanLabel:SetShown(curved)
+    AP.Settings(cfg)
     local n = PipCount()
-    self.handNote:SetText(HandNoteText(cfg, n))
-    local hand = AP.HasHandLayout(cfg, n)
-    if hand then self.handReset:Enable() else self.handReset:Disable() end
-    if #AP.HandLayoutCounts(cfg) > 0 then self.handResetAll:Enable() else self.handResetAll:Disable() end
-    -- The transition menu matters only for art made of a still picture.
-    local set = AR.GetPipSet(cfg.pipArt and cfg.pipArt.set, cfg.pipArt)
-    local still = set and set.still
-    self.transition:SetAlpha(still and 1 or 0.4)
-    -- The backing behind empty pips matters only for painted (flip) art.
-    self.emptyBack:SetAlpha((set and set.flip) and 1 or 0.4)
-    self:RefreshSetHint(cfg)
+    for i in pairs(self.picked) do if i > n then self.picked[i] = nil end end
+    UI.Refresh(self.controls)
+    -- A group shared with other characters says so (Resources/Library.lua).
+    local text, shared = "", false
+    if AR.Library then text, shared = AR.Library.SharedNote(cfg) end
+    self.sharedNote:SetText(text)
+    local specID = AR.CurrentSpecID and AR.CurrentSpecID()
+    self.copyForSpec:SetShown(shared and specID ~= nil)
+    if specID then self.copyForSpec:SetText("Make a copy for " .. (AR.SpecInfo(specID))) end
     -- Blizzard style: rebuilt for some resources so far.
     local wants, rebuilt = AP.WantsBlizzardStyle(cfg), AP.BlizzardStyleFor(cfg) ~= nil
-    self.art:SetAlpha((wants and rebuilt) and 0.4 or 1)
+    self.gameStyle = wants and rebuilt
     -- A resource the game draws no pips for has no Blizzard style; one
     -- with a second round shows its check.
     self.style:SetShown(AP.GameHasPips(cfg.resource))
+    self.styleLabel:SetShown(AP.GameHasPips(cfg.resource))
     local def = AR.GetResourceDef(cfg.resource)
     self.overflow:SetShown(def ~= nil and def.overflowAt ~= nil)
-    local mwRound = AR.UsesOverflow(cfg)
-    self.overColor:SetShown(mwRound); self.overColorLabel:SetShown(mwRound)
+    self.overHalf:SetShown(def ~= nil and def.overflowHalf == true)
+    -- Rune color: Death Knight runes in Blizzard style only.
+    local runes = wants and rebuilt and cfg.resource == "RUNES"
+    self.runeColor:SetShown(runes); self.runeColorLabel:SetShown(runes)
+    if runes then self.runeColor:Refresh() end
+    local each = runes and AP.RuneColorMode(cfg) == "EACH"
+    for i = 1, 6 do
+        self.runeEach[i]:SetShown(each)
+        if each then self.runeEach[i]:Refresh() end
+    end
+    self.styleNote:ClearAllPoints()
+    UI.At(self.styleNote, self.styleNote:GetParent(), COL_LX, each and -170 or -112)
     if wants and not rebuilt then
         local names = {}
         for _, key in ipairs(AP.BlizzardStyleResources()) do names[#names + 1] = AR.ResourceLabel(key) end
         self.styleNote:SetText(("The game has pips of its own for %s. %s have none to rebuild, so this group shows its pip art."):format(table.concat(names, ", "), AR.ResourceLabel(cfg.resource)))
     elseif wants then
-        self.styleNote:SetText("Blizzard style: the game's own " .. AR.ResourceLabel(cfg.resource) .. ", rebuilt. The pip art below is not used." .. (AP.BLIZZARD_NOTES[cfg.resource] and (" " .. AP.BLIZZARD_NOTES[cfg.resource]) or ""))
+        self.styleNote:SetText("The game's own " .. AR.ResourceLabel(cfg.resource) .. ", rebuilt to take any size, shape and layers." .. (AP.BLIZZARD_NOTES[cfg.resource] and (" " .. AP.BLIZZARD_NOTES[cfg.resource]) or ""))
     else
-        self.styleNote:SetText(mwRound and AP.OverchargeNote(cfg) or (def and def.secretPips and AP.SECRET_PIPS_NOTE) or "")
+        self.styleNote:SetText(AR.UsesOverflow(cfg) and AP.OverchargeNote(cfg) or (def and def.secretPips and AP.SECRET_PIPS_NOTE) or "")
     end
-    if self.backingDesigner and self.backingDesigner.Sync and self.subTab == BACKING_TAB then self.backingDesigner:Sync() end
-    self:RefreshBacking(p)
-    self:RefreshEach()
-    self.hideBlizzard:Refresh()
-    -- The art pack note, as on the Resource Bars tab.
-    local needs = AR.PipArtNeedsPack(cfg.pipArt)
-    if not needs or AR.EnsurePipPack() or AR.PipPackLoaded() then
-        self.packNote:SetText("")
-    elseif AR.pipPackWhy == "DISABLED" then
-        self.packNote:SetText("The NyxStudio Resource Art addon is turned off, so this art shows blank pips. Turn it on in the AddOns list, then restart the game.")
-    else
-        self.packNote:SetText("This art needs the NyxStudio Resource Art addon (a separate download), so it shows blank pips for now. Install it, then restart the game.")
-    end
+    if self.subTab == PIPS_TAB then self:RefreshPips(cfg, n) end
+    if self.subTab == LAYERS_TAB then self.layers:Sync() end
     self:RefreshPreview(true)
-end
-
--- Shows a short note on the chosen set (each pip its own design, or a
--- still picture from the game).
-function Tab:RefreshSetHint(cfg)
-    local set = cfg and AR.GetPipSet(cfg.pipArt and cfg.pipArt.set)
-    local tip = set and AR.PipSetTip(set)
-    self.setHint:SetText(tip and tip:gsub("\n", " ") or "")
 end
 
 function Tab:Build(page)
     self.page = page
     local heading = UI.Heading(page, "Pip Studio", "Your class points as icon pips.")
-    self.appliesTo = AV.UI.AppliesTo(page, heading, function() return "this character" end)
+    self.appliesTo = AV.UI.AppliesTo(page, heading, function() return AV.MyLabel() end)
 
     local list = UI.At(UI.Panel(page, LIST_W, PAGE_H - 34), page, 0, -34)
     UI.At(UI.Text(list, "Pip groups", "GameFontNormal"), list, 10, -10)
@@ -918,34 +950,37 @@ function Tab:Build(page)
         Tab:RefreshList()
     end)
     self.emptyNote = UI.At(UI.Text(list, "No pip groups yet.", nil, UI.MUTED, LIST_W - 20), list, 10, -LIST_TOP - 4)
-    local new = UI.Button(list, 93, 22, "+ New")
-    new:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 34)
+    local new = UI.Button(list, 80, 20, "+ New", true)
+    new:SetPoint("TOPRIGHT", list, "TOPRIGHT", -8, -7)
     new:SetScript("OnClick", function() Tab:NewGroup() end)
-    local dup = UI.Button(list, 93, 22, "Duplicate")
-    dup:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -8, 34)
+    UI.Tooltip(new, "New pip group", "Use a group you've made on another character, start from a copy of one, or start fresh.")
+    local dup = UI.Button(list, 120, 22, "Duplicate")
+    dup:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 8)
     dup:SetScript("OnClick", function() Tab:DuplicateGroup() end)
-    local del = UI.Button(list, LIST_W - 16, 22, "Delete")
-    del:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 8)
+    local del = UI.Button(list, 120, 22, "Delete")
+    del:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -8, 8)
     del:SetScript("OnClick", function() Tab:ConfirmDelete() end)
     self.newBtn, self.duplicateBtn, self.deleteBtn = new, dup, del
-    local guide = UI.Button(list, LIST_W - 16, 22, "Guided setup")
-    guide:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 62)
-    guide:SetScript("OnClick", function() AP.Guide:Open({ step = "style" }) end)
-    UI.Tooltip(guide, "Guided setup", "Walks you through making pips: the style, the art and the shape, with samples drawn for your character.")
-    self.guideBtn = guide
+    -- The group gallery (Resources/Gallery.lua): every pip group in the
+    -- account's library, from any character or class (December 20, 2026).
+    local gal = UI.Button(list, LIST_W - 16, 22, "Gallery...")
+    gal:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 8, 36)
+    gal:SetScript("OnClick", function() AR.Gallery:Open("pips") end)
+    UI.Tooltip(gal, "Group gallery", "Every pip group you've made on any character, as previews. Copy one's appearance onto the group you chose (any points), or add it to this character.")
+    self.galleryButton = gal
 
-    self.noGroup = UI.At(UI.Text(page, "Click + New to make a pip group for your class's points. Bars (health, mana, energy and the like) are made on the Resource Bars tab.", nil, UI.MUTED, EDIT_W), page, EDIT_X, -40)
+    self.noGroup = UI.At(UI.Text(page, "Click + New to make a pip group for your class's points. Bars (health, mana, energy and the like) are made on Resource Bars.", nil, UI.MUTED, EDIT_W), page, EDIT_X, -40)
 
     local editor = CreateFrame("Frame", nil, page)
     editor:SetAllPoints(page)
     self.editor = editor
     local nameLabel = UI.At(UI.Text(editor, "Name", nil, UI.LABEL), editor, EDIT_X, -38)
-    self.nameBox = Track(UI.Edit(editor, 160,
+    self.nameBox = Track(UI.Edit(editor, 240,
         function() local cfg = C(); return cfg and cfg.name or "" end,
         function(text) local cfg = C(); if cfg then cfg.name = text; Tab:RefreshList() end end))
     self.nameBox:SetPoint("LEFT", nameLabel, "RIGHT", 10, 0)
     -- Shown: the same as the tick in the list (and Resource Bars' Shown).
-    self.shownCheck = Track(UI.At(UI.Check(editor, "Shown",
+    self.shownCheck = Track(UI.Check(editor, "Shown",
         function() local cfg = C(); return cfg ~= nil and cfg.enabled ~= false end,
         function(v)
             local cfg = C()
@@ -953,58 +988,27 @@ function Tab:Build(page)
             cfg.enabled = v and true or false
             AP.Apply(cfg.id)
             Tab:RefreshList()
-        end), editor, EDIT_X + 212, -36))
-    UI.Tooltip(self.shownCheck, "Shown", "Turns this pip group on or off at once. A group turned off stays hidden, except in Move mode, where it shows dimmed so you can still place it.")
-    self.undoBtn = UI.Button(editor, 120, 22, "Undo changes")
-    self.undoBtn:SetPoint("TOPRIGHT", editor, "TOPRIGHT", 0, -34)
-    self.undoBtn:SetScript("OnClick", function() Tab:Undo() end)
-    UI.Tooltip(self.undoBtn, "Undo changes", "Puts the group back as it was at your last Save, or when you first chose it in the list this session, where it sits too. Closing the window or choosing another group does not change that.")
-    self.saveBtn = UI.Button(editor, 70, 22, "Save")
-    self.saveBtn:SetPoint("RIGHT", self.undoBtn, "LEFT", -6, 0)
-    self.saveBtn:SetScript("OnClick", function() Tab:Save() end)
-    UI.Tooltip(self.saveBtn, "Save", "Changes already show and are kept at once. Save makes this the point Undo changes goes back to.")
-    self.liveNote = UI.Text(editor, "Changes show on screen at once.", nil, UI.MUTED)
-    self.liveNote:SetPoint("RIGHT", self.saveBtn, "LEFT", -10, 0)
+        end))
+    self.shownCheck:SetPoint("LEFT", self.nameBox, "RIGHT", 14, 0)
+    UI.Tooltip(self.shownCheck, "Shown", "Turns this pip group on or off at once. A group turned off stays hidden, except in Move Mode, where it shows dimmed so you can still place it.")
+    -- Who else uses this group, with a copy for this spec.
+    self.sharedNote = UI.At(UI.Text(editor, "", nil, UI.MUTED, EDIT_W - 230), editor, EDIT_X, -63)
+    self.sharedNote:SetWordWrap(false)
+    self.copyForSpec = UI.Button(editor, 210, 22, "Make a copy for this spec", true)
+    self.copyForSpec:SetPoint("TOPRIGHT", editor, "TOPRIGHT", 0, -58)
+    self.copyForSpec:SetScript("OnClick", function() Tab:CopyForSpec() end)
+    UI.Tooltip(self.copyForSpec, "Make a copy for this spec", "Makes a group of your own from this one, in the same spot, that shows only on this spec. The shared group stops showing on this spec here and stays as it is everywhere else.")
 
     -- Hide Blizzard's: for the whole character, so it sits on the page,
     -- not in a group's editor.
-    self.hideBlizzard = UI.Check(page, "Hide Blizzard's", function() return AP.HidesBlizzard() end, function(v)
+    self.hideBlizzard = UI.Check(page, "Hide the game's own", function() return AP.HidesBlizzard() end, function(v)
         AP.SetHideBlizzard(v)
     end)
-    -- Import... and Export... (Shared/ImportExport.lua): the chosen
-    -- group's look (its pips' size, shape and art, and its backing).
-    -- Only while Shared/ImportExport.lua is loaded.
-    if AV.UI.ImportExportButtons then
-        self.io = AV.UI.ImportExportButtons(page, {
-            tool = "pips", what = "pip group",
-            export = function()
-                local cfg = C()
-                return cfg and AV.KeepFields(cfg, AP.LOOK_FIELDS) or nil
-            end,
-            import = function(data)
-                local cfg = C()
-                if not cfg then return false, "choose a pip group first." end
-                local look = AV.MatchKindsDeep(AV.KeepFields(data, AP.LOOK_FIELDS), cfg)
-                if not look or not next(look) then return false, "it holds no pip group settings." end
-                for k, v in pairs(look) do cfg[k] = v end
-                AP.Settings(cfg)
-                Tab:Changed()
-                return true
-            end,
-            exportNote = "The string holds the group's pips (size, shape, art, backing), not its resource or where it sits.",
-            importNote = "Paste a NyxStudio pip group string, then click Import. It goes on the group you chose at once; Undo changes takes it back off.",
-            importTip = "Paste a pip group string someone shared. It goes on the group you chose at once; Undo changes takes it back off.",
-        })
-        self.io.export:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, -2)
-        self.io.import:SetPoint("RIGHT", self.io.export, "LEFT", -6, 0)
-        self.hideBlizzard:SetPoint("RIGHT", self.io.import, "LEFT", -110, 0)
-    else
-        self.hideBlizzard:SetPoint("TOPRIGHT", page, "TOPRIGHT", -110, -6)
-    end
-    UI.Tooltip(self.hideBlizzard, "Hide Blizzard's", "Hides the game's own points display for this character: under your player frame, on the Personal Resource Display and on your own nameplate. Untick to bring it back. Acts at once.")
+    self.hideBlizzard:SetPoint("TOPRIGHT", page, "TOPRIGHT", -130, -6)
+    UI.Tooltip(self.hideBlizzard, "Hide the game's own", "Hides the game's own points display for this character: under your player frame, on the Personal Resource Display and on your own nameplate.")
 
     self:BuildPreview(editor)
-    self.strip = UI.At(UI.SubTabs(editor, SUB_TABS, function(i) Tab:ShowSubTab(i) end, SUB_WIDTHS), editor, EDIT_X, PANEL_Y + 28)
+    self.strip = UI.At(UI.SubTabs(editor, SUB_TABS, function(i) Tab:ShowSubTab(i) end, SUB_WIDTHS), editor, EDIT_X, STRIP_Y)
     local panel = UI.At(UI.Panel(editor, EDIT_W, PANEL_H), editor, EDIT_X, PANEL_Y)
     self.panel, self.subPanels = panel, {}
     for i = 1, #SUB_TABS do
@@ -1015,11 +1019,61 @@ function Tab:Build(page)
     end
     local SUB = Tab.SUB
     self:BuildBasics(self.subPanels[SUB.basics])
-    self:BuildShape(self.subPanels[SUB.place])
-    self:BuildArt(self.subPanels[SUB.art])
-    self:BuildBacking(self.subPanels[SUB.backing])
+    -- Where the group sits: the shared Position panel, saved at once.
+    self.placePanel = Track(AV.BuildSizePosition(self.subPanels[SUB.basics], COL_RX, -12, {
+        getCfg = C, changed = function() Tab:Changed() end, width = COL_RW, labelW = 110, sliderW = 150, noun = "group",
+        size = false, layer = true,
+        position = {
+            excludeFrame = function() local cfg = C(); local bar = cfg and AP.Live(cfg.id); return bar and bar.frame end,
+        },
+    }))
+    self.layerMenu = self.placePanel.layer
+    self:BuildPips(self.subPanels[SUB.pips])
+    self:BuildLayers(self.subPanels[SUB.layers])
     self:BuildShowWhen(self.subPanels[SUB.showWhen])
-    self:BuildEach(self.subPanels[SUB.each])
+
+    -- Presets... at the foot, as on every tool.
+    local function Snapshot() local cfg = C(); return cfg and UI.Copy(AV.KeepFields(cfg, AV.LOOK_FIELDS.pips)) or nil end
+    self.presetButtons = AV.UI.PresetButtons(editor, {
+        tool = "pips",
+        onLoad = function(p)
+            Tab:AskReplace("Put the preset \"" .. tostring(p.name) .. "\" on this group?", function()
+                Tab:LoadLook(p.look)
+                Tab.loadedPreset = p.user and p.name or nil
+            end)
+        end,
+        snapshot = Snapshot,
+    })
+    self.io = AV.UI.ImportExportButtons(editor, {
+        tool = "pips", what = "pip group",
+        export = function() local cfg = C(); return cfg and AV.KeepFields(cfg, AP.LOOK_FIELDS) or nil end,
+        import = function(data)
+            local cfg = C()
+            if not cfg then return false, "choose a pip group first." end
+            local look = AV.MatchKindsDeep(AV.KeepFields(data, AP.LOOK_FIELDS), cfg)
+            if not look or not next(look) then return false, "it holds no pip group settings." end
+            Tab:LoadLook(look)
+            return true
+        end,
+        exportNote = "The string holds the group's pips (size, shape, art, layers), not its resource or where it sits.",
+        importNote = "Paste a NyxStudio pip group string, then click Import. It replaces the appearance of the group you chose, on every character sharing it. Save it as a preset first to keep what it has now.",
+        importTip = "Paste a pip group string someone shared. It replaces the appearance of the group you chose.",
+    })
+    self.presetsMenu = AV.UI.PresetsMenu(editor, {
+        buttons = self.presetButtons, io = self.io,
+        saveAs = function()
+            AV.AskSaveUserPreset("pips", Snapshot, "pip group", function(saved) if saved then Tab.loadedPreset = saved end end)
+        end,
+        update = function()
+            local name, look = Tab.loadedPreset, Snapshot()
+            if name and look then AV.SaveUserPreset("pips", name, look); NS.Print("updated your preset \"" .. name .. "\".") end
+        end,
+        loaded = function() local p = Tab.loadedPreset; return p and AV.UserPresets("pips")[p] ~= nil and p or nil end,
+    })
+    self.presetsMenu:SetPoint("BOTTOMRIGHT", editor, "BOTTOMRIGHT", 0, 2)
+    self.saveNote = UI.Text(editor, "Changes save as you go.", nil, UI.MUTED)
+    self.saveNote:SetPoint("BOTTOMLEFT", editor, "BOTTOMLEFT", EDIT_X, 6)
+
     self.built = true
     self.strip:Select(self.subTab)
 end
@@ -1027,7 +1081,6 @@ end
 function Tab:OnShow()
     if not AR.db then return end
     if not C() then self.selectedId = AP.GroupIDs()[1] end
-    if C() and not (self.snapshot and self.snapshot.id == self.selectedId) then self:TakeSnapshot() end
     self:RefreshList()
     self:RefreshEditor()
 end
@@ -1035,5 +1088,5 @@ end
 NS:RegisterTab("pips", {
     build = function(page) Tab:Build(page) end,
     onShow = function() Tab:OnShow() end,
-    onHide = function() UI.CloseMenu(); AP.EndPreviews() end,
+    onHide = function() UI.CloseMenu(); AP.EndPreviews(); AV.ArtWindow:Close(true) end,
 })

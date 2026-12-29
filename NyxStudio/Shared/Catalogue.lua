@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/Catalogue.lua
--- Last updated: December 6, 2026 5:51pm Pacific
+-- Last updated: December 24, 2026 2:47am Pacific
 --
 -- Searchable, filterable picking over a preset list (AV.ModelPresets,
 -- AV.ArtPresets or AV.StopMotionPresets). Textures and stop motions have
@@ -174,13 +174,19 @@ end
 AV.PICKS_NAME = "Nyx's Picks"
 
 -- Returns Nyx's Picks: the entries of list (AV.ModelPresets by default)
--- that are not a favorite's own entry, in list order. A favorite shows
+-- that are not a favorite's own entry, by name. A favorite shows
 -- as a gold star on its model's row instead.
 function AV.PickModels(list)
     local out = {}
     for _, entry in ipairs(list or AV.ModelPresets or {}) do
         if not entry.favorite then out[#out + 1] = entry end
     end
+    -- By the name shown, so like sits with like.
+    table.sort(out, function(a, b)
+        local x, y = AV.EntryDisplayName(a):lower(), AV.EntryDisplayName(b):lower()
+        if x ~= y then return x < y end
+        return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
+    end)
     return out
 end
 
@@ -196,7 +202,8 @@ function AV.SearchModels(list, query)
     local results = {}
     local seen = {}
     for _, entry in ipairs(AV.PickModels(list)) do
-        if query == "" or (entry.name and entry.name:lower():find(query, 1, true)) then
+        local plain = AV.PlainModelName(entry.name)
+        if query == "" or (entry.name and entry.name:lower():find(query, 1, true)) or (plain and plain:lower():find(query, 1, true)) then
             results[#results + 1] = entry
             if entry.kind == "FILEID" then seen[tonumber(entry.id) or false] = true end
         end
@@ -231,6 +238,8 @@ local ROW_HEIGHT, ROW_STEP = 38, 40
 local function EntryDetail(entry, isModel)
     if not isModel then return tostring(entry.category or "") end
     if entry.favorite then return "Saved in " .. tostring(entry.category or AV.FAVORITES_CATEGORY) end
+    -- A model with a plain name shows its file name here.
+    if AV.PlainModelName(entry.name) then return entry.name end
     return (AV.ModelAssetKindLabels[entry.kind] or tostring(entry.kind)) .. " " .. tostring(entry.id)
 end
 

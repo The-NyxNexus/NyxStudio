@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Pips/BlizzardStyle.lua
--- Last updated: December 5, 2026 2:33pm Pacific
+-- Last updated: December 10, 2026 9:05pm Pacific
 --
 -- Pip Studio: "Use Blizzard style". The game's own pips rebuilt from the
 -- game's atlas art, so a pip group can show them at any size, in any
@@ -468,12 +468,51 @@ function AP.BlizzardStyleResources()
     return out
 end
 
--- Returns the word a style's "%s" atlas names take now: a Death Knight's
--- spec, or "Default" with none.
-function AP.BlizzardVariant(style)
-    if style.variant ~= "RUNE_SPEC" then return nil end
+-- Rune colors a Death Knight's Blizzard style runes can take. "SPEC"
+-- follows the current spec, as the game does; "MIXED" is two of each
+-- color in a row (Blood, Frost, Unholy); "EACH" is picked rune by rune.
+AP.RUNE_COLORS = { "Blood", "Frost", "Unholy" }
+AP.RUNE_MIXED = { "Blood", "Blood", "Frost", "Frost", "Unholy", "Unholy" }
+function AP.RuneColorChoices()
+    return {
+        { value = "SPEC", text = "Follow my spec" },
+        { value = "MIXED", text = "Two of each" },
+        { value = "Blood", text = "Blood (red)" },
+        { value = "Frost", text = "Frost (blue)" },
+        { value = "Unholy", text = "Unholy (green)" },
+        { value = "EACH", text = "Pick each rune" },
+    }
+end
+
+-- Returns the rune color the current spec gives, or "Default" with none.
+function AP.SpecRuneColor()
     local spec = type(GetSpecialization) == "function" and GetSpecialization() or nil
-    return ({ "Blood", "Frost", "Unholy" })[spec or 0] or "Default"
+    return AP.RUNE_COLORS[spec or 0] or "Default"
+end
+
+-- Returns a group's rune color setting ("SPEC" when not set or unknown).
+function AP.RuneColorMode(cfg)
+    local p = cfg and AP.Settings(cfg)
+    local m = p and p.runeColor
+    if m == "MIXED" or m == "EACH" or m == "Blood" or m == "Frost" or m == "Unholy" then return m end
+    return "SPEC"
+end
+
+-- Returns the word a style's "%s" atlas names take now: a Death Knight's
+-- rune color for the pip in that place (1 is the first pip) by the
+-- group's rune color setting, or the spec's when cfg is left out.
+function AP.BlizzardVariant(style, cfg, place)
+    if style.variant ~= "RUNE_SPEC" then return nil end
+    local mode = AP.RuneColorMode(cfg)
+    if mode == "Blood" or mode == "Frost" or mode == "Unholy" then return mode end
+    local i = ((tonumber(place) or 1) - 1) % 6 + 1
+    if mode == "MIXED" then return AP.RUNE_MIXED[i] end
+    if mode == "EACH" then
+        local list = AP.Settings(cfg).runeColors
+        local pick = type(list) == "table" and list[i]
+        if pick == "Blood" or pick == "Frost" or pick == "Unholy" then return pick end
+    end
+    return AP.SpecRuneColor()
 end
 
 --------------------------------------------------------------------------
@@ -536,9 +575,9 @@ end
 
 -- Builds (when the style, its variant or the pip's number changed) the
 -- textures of a rebuilt pip on a pip frame, and sizes them for the pip.
--- order is the pip's number in fill order.
-local function BuildPip(pip, style, order)
-    local variant = AP.BlizzardVariant(style)
+-- order is the pip's number in fill order; variant is its rune color
+-- (nil for styles without one).
+local function BuildPip(pip, style, order, variant)
     local n = style.numbered and ((order - 1) % style.numbered + 1) or nil
     if pip.blizzStyle ~= style or pip.blizzVariant ~= variant or pip.blizzNumber ~= n then
         for _, t in pairs(pip.blizzTex or {}) do t:Hide() end
@@ -677,7 +716,7 @@ end
 function AP.BlizzardLayout(bar, style, total)
     for i = 1, total do
         local pip = bar.pips[i]
-        BuildPip(pip, style, bar.pipOrder and bar.pipOrder[i] or i)
+        BuildPip(pip, style, bar.pipOrder and bar.pipOrder[i] or i, AP.BlizzardVariant(style, bar.config, i))
         pip.tex:Hide()
         pip.setTex:Hide()
         pip.fxTex:Hide()
@@ -696,6 +735,11 @@ function AP.BlizzardUpdate(bar, style)
     for i = 1, total do
         local pip = bar.pips[i]
         local order = bar.pipOrder and bar.pipOrder[i] or i
+        -- Runes: a new spec (or a changed rune color setting) rebuilds the
+        -- pip in its new color. Before this, runes kept the color of the
+        -- spec they were laid out in until the next layout.
+        local variant = AP.BlizzardVariant(style, bar.config, i)
+        if variant ~= pip.blizzVariant then BuildPip(pip, style, order, variant) end
         local want = (order <= filled) and "FULL" or ((order == filled + 1) and "FILLING" or "EMPTY")
         -- Only resources that come back by themselves have a recharging
         -- look.

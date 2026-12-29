@@ -1,10 +1,10 @@
-# Last updated: December 7, 2026 12:33am Pacific
+# Last updated: December 20, 2026 2:56am Pacific
 ## Interface: 120100, 120105, 120107
 ## Title: |cff33ffccNyx|r|cff9966ffStudio|r
 ## Notes: Style your interface: a cast bar, resource bars, class pips, cooldown tracker bars, and art or 3D models anywhere on screen, all in one window. |cffaaaaaaSlash: /studio or /nyx|r
 ## Author: Nyx
 ## IconTexture: Interface\AddOns\NyxStudio\Art\NyxStudio_icon
-## Version: 1.0.0
+## Version: 1.1.0
 ## SavedVariables: NyxStudioDB, NyxStudioCooldownsDB
 ## SavedVariablesPerCharacter: NyxStudioViewerDB, NyxStudioThemesDB, NyxStudioCastBarDB, NyxStudioResourcesDB
 ## X-Curse-Project-Name: NyxStudio
@@ -29,6 +29,7 @@ Shared\Layers.lua
 Shared\ShowWhen.lua
 Shared\Panels.lua
 Shared\ModelAssets.lua
+Shared\BlpFiles.lua
 Shared\Art.lua
 Shared\FrameNames.lua
 Shared\BarFrames.lua
@@ -38,7 +39,11 @@ Shared\FullIndex.lua
 Shared\TextureGrid.lua
 Shared\Viewers.lua
 Shared\AnchorSupport.lua
-Shared\AnchorPicker.lua
+Shared\Snap.lua
+Shared\GroupBox.lua
+Shared\MoveMode.lua
+Shared\ObjectsPane.lua
+Shared\ModelNames.lua
 Shared\ModelBrowser.lua
 Shared\TextureBrowser.lua
 Shared\StopMotionView.lua
@@ -49,6 +54,9 @@ Shared\LookPresets.lua
 Shared\ImportExport.lua
 Shared\ModelDesigner.lua
 Shared\ArtDesigner.lua
+Shared\PullBox.lua
+Shared\LayersPanel.lua
+Shared\Edges.lua
 Modules\Themes\Piece.lua
 Modules\Themes\PieceManager.lua
 Modules\Themes\Core.lua
@@ -58,13 +66,18 @@ Modules\CastBar\Appearances.lua
 Modules\CastBar\Core.lua
 Modules\CastBar\Tab.lua
 Modules\Resources\ResourceDefs.lua
+Modules\Resources\SoulCount.lua
 Modules\Resources\PipStillData.lua
 Modules\Resources\PipSets.lua
 Modules\Resources\LoadOn.lua
 Modules\Resources\Bar.lua
+Modules\Resources\Liquid.lua
 Modules\Resources\BarManager.lua
+Modules\Resources\Boost.lua
 Modules\Resources\ElvUISkin.lua
 Modules\Resources\Core.lua
+Modules\Resources\Library.lua
+Modules\Resources\Gallery.lua
 Modules\Resources\Tab.lua
 Modules\Pips\Layout.lua
 Modules\Pips\Backings.lua
@@ -73,12 +86,38 @@ Modules\Pips\Blizzard.lua
 Modules\Pips\BlizzardStyle.lua
 Modules\Pips\Guide.lua
 Modules\Pips\Tab.lua
+Modules\Pips\Gallery.lua
 Modules\Cooldowns\ElvUISkin.lua
 Modules\Cooldowns\Tracker.lua
 Modules\Cooldowns\BuffBars.lua
+Modules\Cooldowns\Groups.lua
 Modules\Cooldowns\Presets.lua
 Modules\Cooldowns\Core.lua
+Modules\Cooldowns\BuffGrid.lua
+Modules\Cooldowns\SpellGrid.lua
 Modules\Cooldowns\Tab.lua
+Modules\Cooldowns\TabList.lua
+Modules\Cooldowns\TabAbilities.lua
+Modules\Cooldowns\TabBuffs.lua
+Modules\Cooldowns\HUDLayouts.lua
+Modules\Cooldowns\HUD.lua
+Modules\Cooldowns\HUDGuide.lua
+Modules\SpecHUD\Kit.lua
+Modules\SpecHUD\EventHorizon.lua
+Modules\SpecHUD\StormGlass.lua
+Modules\SpecHUD\Orrery.lua
+Modules\SpecHUD\BloodWell.lua
+Modules\SpecHUD\SummoningCircle.lua
+Modules\SpecHUD\TidePool.lua
+Modules\SpecHUD\Roses.lua
+Modules\SpecHUD\Hammer.lua
+Modules\SpecHUD\Moonbowl.lua
+Modules\SpecHUD\GoldenWings.lua
+Modules\SpecHUD\Dance.lua
+Modules\SpecHUD\FrozenRiver.lua
+Modules\SpecHUD\StormPillars.lua
+Modules\SpecHUD\IcicleShelf.lua
+Modules\SpecHUD\Designs.lua
 Modules\TextureViewer\Core.lua
 Modules\TextureViewer\Tab.lua
 Modules\ModelViewer\Core.lua

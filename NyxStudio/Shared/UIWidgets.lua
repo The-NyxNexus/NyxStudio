@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/UIWidgets.lua
--- Last updated: December 5, 2026 5:51pm Pacific
+-- Last updated: December 24, 2026 2:12am Pacific
 --
 -- Widget helpers of the shared library, published under AV.UI. The first
 -- part holds the plain game-style widgets (labels, edit boxes with a
@@ -61,27 +61,41 @@ end
 
 --------------------------------------------------------------------------
 -- Mover plates
--- In Move mode each thing that can be dragged wears a plate, as ElvUI's
--- movers do: a dark see-through cover, a thin teal outline with a soft
--- glow round it, and the thing's name in the middle. The mouse passes
--- through the plate to the frame under it, which does the dragging; the
--- plate brightens while the mouse is over that frame.
+-- In Move Mode each thing that can be dragged wears a plate: a thin
+-- outline in its kind's color (AV.MoveMode.COLORS), brighter while the
+-- mouse is over it and gold while it is selected. Its name shows only then
+-- (Shared/MoveMode.lua draws it above the piece, with the handles), so
+-- names never cover the art. A group's name tab always shows its name.
+-- The mouse passes through the plate to the frame under it, which does
+-- the dragging.
 --------------------------------------------------------------------------
 
 AV.UI.MOVER_TEAL = { 0.2, 1, 0.8 }
-AV.UI.MOVER_FILL_ALPHA, AV.UI.MOVER_FILL_HOT_ALPHA = 0.55, 0.35
 -- How far the plate's glow reaches past the frame, in pixels.
 AV.UI.MOVER_GLOW = 3
 
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 
--- Draws a plate bright (hot) or plain.
+-- Returns the color of a kind of piece ("Cast bar"...).
+function AV.UI.MoverColor(kind)
+    if AV.MoveMode and kind then return AV.MoveMode.KindColor(kind) end
+    return AV.UI.MOVER_TEAL
+end
+
+-- Draws a plate for its state: at rest, under the mouse (hot) or
+-- selected (its frame's nyxPicked).
 local function PaintPlate(p, hot)
-    local t = AV.UI.MOVER_TEAL
-    p:SetBackdropColor(0, 0, 0, hot and AV.UI.MOVER_FILL_HOT_ALPHA or AV.UI.MOVER_FILL_ALPHA)
-    p:SetBackdropBorderColor(t[1], t[2], t[3], hot and 1 or 0.8)
-    p.glow:SetBackdropBorderColor(t[1], t[2], t[3], hot and 0.55 or 0.25)
-    if hot then p.label:SetTextColor(1, 1, 1) else p.label:SetTextColor(t[1], t[2], t[3]) end
+    local owner = p.GetParent and p:GetParent()
+    local opts = owner and owner.nyxMoverOpts
+    local picked = owner and owner.nyxPicked
+    local c = picked and AV.MoveMode and AV.MoveMode.GOLD or AV.UI.MoverColor(opts and opts.kind)
+    local tab = opts and opts.nudgeTarget
+    p:SetBackdropColor(0, 0, 0, tab and 0.75 or (picked or hot) and 0.05 or 0.18)
+    p:SetBackdropBorderColor(c[1], c[2], c[3], (picked or hot) and 1 or 0.55)
+    p.glow:SetBackdropBorderColor(c[1], c[2], c[3], picked and 0.6 or hot and 0.45 or 0)
+    p.label:SetTextColor(c[1], c[2], c[3])
+    -- A plate without actions (one pip) keeps its number in view.
+    p.label:SetShown(tab ~= nil or opts == nil)
 end
 
 -- Builds frame's plate. Returns it, hidden.
@@ -107,23 +121,11 @@ local function BuildPlate(frame)
     return p
 end
 
---------------------------------------------------------------------------
--- Mover actions, as ElvUI's movers have them. A plate shown with opts
--- (opts.open: a function that opens the thing's settings) takes clicks:
---   Left-click (without dragging): the Nudge window, to move it a pixel
---     at a time and to reset it.
---   Right-click: opens its settings in the NyxStudio window.
---   Shift + Right-click: hides its plate until Move mode ends, so what
---     is under it can be grabbed.
---   Ctrl + Right-click: resets its position (the middle of the screen).
--- Moving and resetting shift the frame, then run the frame's own
--- OnDragStop script, so each tool saves the new place as after a drag.
---------------------------------------------------------------------------
-
-AV.UI.MOVER_HELP = "Drag: move.  Left-click: nudge.  Right-click: open its settings.  Shift + Right-click: hide this box until Move mode ends.  Ctrl + Right-click: reset its position."
-
--- Frames whose plates were hidden with Shift + Right-click.
-local hiddenPlates = {}
+-- Repaints frame's plate (after it is selected or let go).
+function AV.UI.RepaintMoverPlate(frame)
+    local p = frame and frame.nyxMoverPlate
+    if p and p.glow then PaintPlate(p, frame.IsMouseOver and frame:IsMouseOver() or false) end
+end
 
 -- Moves frame by dx, dy pixels (its own units) and saves the place the
 -- way the frame's tool saves a drag.
@@ -152,152 +154,106 @@ function AV.UI.ResetFramePosition(frame)
     AV.UI.MoveFrameBy(frame, -x, -y)
 end
 
--- The Nudge window: the thing's name, its offset from the middle of the
--- screen, four arrow buttons (1 pixel, 10 with Shift), Reset position
--- and Close. One window serves every plate.
-local nudge
-
-local function NudgeRefresh()
-    if not nudge or not nudge.target then return end
-    local x, y = AV.UI.FrameOffsetFromCenter(nudge.target)
-    nudge.pos:SetText(("X %d   Y %d"):format(x, y))
-end
-
-local function BuildNudge()
-    local UI = NS.UI
-    local f = CreateFrame("Frame", "NyxStudioNudge", UIParent, "BackdropTemplate")
-    f:SetSize(260, 172)
-    UI.Toplevel(f)
-    f:SetFrameStrata("FULLSCREEN_DIALOG")
-    f:SetClampedToScreen(true)
-    f:SetMovable(true)
-    f:RegisterForDrag("LeftButton")
-    f:SetScript("OnDragStart", f.StartMoving)
-    f:SetScript("OnDragStop", f.StopMovingOrSizing)
-    UI.StyleWindow(f)
-    f.title = UI.At(UI.Text(f, "", "GameFontNormal"), f, 12, -10)
-    f.pos = UI.At(UI.Text(f, "", nil, UI.LABEL, 236), f, 12, -30)
-    UI.At(UI.Text(f, "from the middle of the screen", nil, UI.MUTED, 236), f, 12, -44)
-    local function Arrow(text, dx, dy, x, y)
-        local b = UI.Button(f, 56, 20, text)
-        b:SetPoint("TOPLEFT", f, "TOPLEFT", x, y)
-        b:SetScript("OnClick", function()
-            if not nudge.target then return end
-            local step = (type(IsShiftKeyDown) == "function" and IsShiftKeyDown()) and 10 or 1
-            AV.UI.MoveFrameBy(nudge.target, dx * step, dy * step)
-            NudgeRefresh()
-        end)
-        return b
-    end
-    f.up = Arrow("Up", 0, 1, 72, -64)
-    f.left = Arrow("Left", -1, 0, 12, -88)
-    f.right = Arrow("Right", 1, 0, 132, -88)
-    f.down = Arrow("Down", 0, -1, 72, -112)
-    UI.At(UI.Text(f, "Shift: 10 pixels", nil, UI.MUTED), f, 140, -116)
-    f.reset = UI.Button(f, 116, 20, "Reset position")
-    f.reset:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 10)
-    f.reset:SetScript("OnClick", function()
-        if nudge.target then AV.UI.ResetFramePosition(nudge.target); NudgeRefresh() end
-    end)
-    UI.Tooltip(f.reset, "Reset position", "Puts it back in the middle of the screen.")
-    f.close = UI.Button(f, 80, 20, "Close")
-    f.close:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
-    f.close:SetScript("OnClick", function() f:Hide() end)
-    f:SetScript("OnHide", function() f.target = nil end)
-    f:Hide()
-    return f
-end
-
--- Opens the Nudge window for frame, beside it.
-function AV.UI.OpenNudge(frame, label)
-    nudge = nudge or BuildNudge()
-    nudge.target = frame
-    nudge.title:SetText(NS.UI.Grad("Nudge: " .. (label ~= "" and label or "this")))
-    nudge:ClearAllPoints()
-    nudge:SetPoint("BOTTOM", frame, "TOP", 0, 12)
-    NudgeRefresh()
-    -- The box's hover tooltip would cover the arrow buttons.
-    if GameTooltip and GameTooltip:IsOwned(frame) then GameTooltip:Hide() end
-    nudge:Show()
-    return nudge
-end
-
--- Gives frame the mover actions once. They act only while its plate
--- shows with opts.
+-- Gives frame the mouse actions of Move Mode, once (Shared/MoveMode.lua).
+-- They act only while its plate shows with opts.
 local function AttachMoverActions(frame)
     if frame.nyxMoverActions then return end
     frame.nyxMoverActions = true
-    frame:HookScript("OnMouseDown", function(f) f.nyxDragged = false end)
+    frame:HookScript("OnMouseDown", function(f)
+        f.nyxDragged = false
+        if AV.MoveMode then AV.MoveMode.NotePress() end
+    end)
     frame:HookScript("OnDragStart", function(f) f.nyxDragged = true end)
     frame:HookScript("OnMouseUp", function(f, button)
         local p, opts = f.nyxMoverPlate, f.nyxMoverOpts
-        if not (p and p:IsShown() and opts) then return end
-        local label = p.label:GetText() or ""
-        if button == "RightButton" then
-            if type(IsShiftKeyDown) == "function" and IsShiftKeyDown() then
-                AV.UI.HideMoverPlate(f)
-            elseif type(IsControlKeyDown) == "function" and IsControlKeyDown() then
-                AV.UI.ResetFramePosition(f)
-                if nudge and nudge.target == f then NudgeRefresh() end
-            elseif type(opts.open) == "function" then
-                pcall(opts.open)
-            end
-        elseif button == "LeftButton" and not f.nyxDragged then
-            AV.UI.OpenNudge(f, label)
-        elseif button == "LeftButton" and nudge and nudge.target == f then
-            NudgeRefresh()
-        end
+        if not (p and p:IsShown() and opts and AV.MoveMode) then return end
+        if button == "LeftButton" and f.nyxDragged then AV.MoveMode.Changed(); return end
+        AV.MoveMode.Click(f, button)
     end)
     frame:HookScript("OnEnter", function(f)
         local p = f.nyxMoverPlate
-        if not (p and p:IsShown() and f.nyxMoverOpts and GameTooltip) then return end
-        -- No tooltip while this box's Nudge window is open over it.
-        if nudge and nudge:IsShown() and nudge.target == f then return end
-        GameTooltip:SetOwner(f, "ANCHOR_TOP")
-        GameTooltip:SetText(p.label:GetText() ~= "" and p.label:GetText() or "Move mode")
-        GameTooltip:AddLine(AV.UI.MOVER_HELP, 1, 1, 1, true)
-        GameTooltip:Show()
+        if p and p:IsShown() and f.nyxMoverOpts and AV.MoveMode then AV.MoveMode.Hover(f) end
     end)
-    frame:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 end
 
--- Hides frame's plate until Move mode ends, and lets clicks through it.
-function AV.UI.HideMoverPlate(frame)
-    frame.nyxMoverHidden = true
-    hiddenPlates[frame] = true
-    if frame.nyxMoverPlate then frame.nyxMoverPlate:Hide() end
-    frame:EnableMouse(false)
-    if nudge and nudge.target == frame then nudge:Hide() end
-end
+-- Frames that have shown a Move mode box (weak keys), for the Objects
+-- pane.
+AV.UI.movers = AV.UI.movers or setmetatable({}, { __mode = "k" })
 
--- When Move mode ends, hidden plates come back next time and the Nudge
--- window closes.
-if type(NS.OnMoveModeChanged) == "function" then
-    NS:OnMoveModeChanged(function(on)
-        if on then return end
-        for f in pairs(hiddenPlates) do f.nyxMoverHidden = nil end
-        hiddenPlates = {}
-        if nudge then nudge:Hide() end
-    end)
+-- Makes a turned-off piece a faint ghost in Move mode (off true): drawn
+-- at AV.UI.OFF_GHOST_ALPHA, with no box, no mouse and nothing snapping to
+-- it, so it doesn't get in the way of placing other pieces where it sits.
+-- off false gives back its look and mouse. Its alpha and mouse are kept
+-- to put back. alpha: 0 for a piece hidden while arranging (its eye).
+AV.UI.OFF_GHOST_ALPHA = 0.15
+function AV.UI.HideOffPiece(frame, off, keepMouse, alpha)
+    if type(frame) ~= "table" or type(frame.SetAlpha) ~= "function" then return end
+    if off then
+        if not frame.nyxMoverOff then
+            frame.nyxMoverOff = true
+            frame.nyxOffAlpha = frame.GetAlpha and frame:GetAlpha() or 1
+            if AV.IsSecretValue and AV.IsSecretValue(frame.nyxOffAlpha) then frame.nyxOffAlpha = 1 end
+            frame.nyxOffMouse = frame.IsMouseEnabled and frame:IsMouseEnabled() or false
+        end
+        frame:SetAlpha(alpha or AV.UI.OFF_GHOST_ALPHA)
+        if frame.EnableMouse then frame:EnableMouse(false) end
+    elseif frame.nyxMoverOff and not frame.nyxMoverHidden then
+        frame.nyxMoverOff = nil
+        frame:SetAlpha(frame.nyxOffAlpha or 1)
+        -- Leaving Move mode (keepMouse) the tool sets the mouse itself.
+        if frame.EnableMouse and not keepMouse then frame:EnableMouse(frame.nyxOffMouse and true or false) end
+        frame.nyxOffAlpha, frame.nyxOffMouse = nil, nil
+    end
 end
 
 -- Shows frame's plate with label (show true) or hides it. The plate sits
--- above everything the frame draws. With opts (opts.open) the plate takes
--- the mover actions above.
+-- above everything the frame draws. With opts (listed in
+-- Shared/MoveMode.lua) the piece can be selected, moved and resized.
 function AV.UI.ShowMoverPlate(frame, show, label, opts)
     if type(frame) ~= "table" or type(frame.CreateTexture) ~= "function" then return end
     local p = frame.nyxMoverPlate
     if not show then
         if p then p:Hide() end
+        frame.nyxMoverHidden = nil
+        -- Leaving Move mode: an off piece's look comes back for its tool
+        -- to show or hide as usual.
+        AV.UI.HideOffPiece(frame, false, true)
         return
     end
+    -- Every frame shown with a box is known to the Objects pane
+    -- (Shared/ObjectsPane.lua), with what its box says.
+    AV.UI.movers[frame] = true
+    frame.nyxMoverLabel = label
     if opts then
         frame.nyxMoverOpts = opts
         AttachMoverActions(frame)
     end
+    -- Its eye is shut: it can't be seen or grabbed until it is opened.
+    frame.nyxMoverHidden = AV.MoveMode and AV.MoveMode.IsHidden(frame) or nil
     if frame.nyxMoverHidden then
         if p then p:Hide() end
-        frame:EnableMouse(false)
+        AV.UI.HideOffPiece(frame, true, nil, 0)
+        return
+    end
+    -- A piece turned off (Shown on its
+    -- tab) is only a faint ghost in Move mode, with no box, that nothing
+    -- snaps to (December 20, 2026). The Objects pane still lists it, to
+    -- turn it back on.
+    local s = frame.nyxMoverOpts and frame.nyxMoverOpts.shown
+    local off = false
+    if s and type(s.get) == "function" then
+        local okS, v = pcall(s.get)
+        off = okS and v == false
+    end
+    -- Not loaded on this spec (opts.loaded): a ghost too.
+    local ld = frame.nyxMoverOpts and frame.nyxMoverOpts.loaded
+    if not off and type(ld) == "function" then
+        local okL, v = pcall(ld)
+        off = okL and v == false
+    end
+    AV.UI.HideOffPiece(frame, off)
+    if off then
+        if p then p:Hide() end
         return
     end
     p = p or BuildPlate(frame)

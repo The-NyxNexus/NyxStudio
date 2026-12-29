@@ -1,5 +1,5 @@
 -- NyxStudio/Shared/TextureBrowser.lua
--- Last updated: December 6, 2026 11:49pm Pacific
+-- Last updated: December 23, 2026 7:00pm Pacific
 --
 -- Texture viewing and picking.
 --   AV.NewTextureView   a live preview of a texture (by number or path) or
@@ -397,7 +397,7 @@ function TextureView:RefreshPreview()
         local base
         if kind == "TEXTURE" then
             local value = self:GetCurrentValue()
-            tex:SetTexture(tonumber(value) or value)
+            tex:SetTexture(tonumber(value) or AV.NyxFile(value))
             base = { 0, 1, 0, 1 }
         elseif ok then
             base = AV.AtlasRect(self:GetCurrentValue())
@@ -1622,7 +1622,8 @@ end
 function ArtBrowser:RefreshCategories()
     local cats = { "All Categories" }
     -- On a bar, the Nyx fills have their own category, listed first.
-    local bar = self.target and self.target.bar and AV.NYX_FILL_CATEGORY
+    -- So does a target that asks for them (a backing: nyxFills).
+    local bar = self.target and (self.target.bar or self.target.nyxFills) and AV.NYX_FILL_CATEGORY
     if bar then cats[#cats + 1] = bar end
     local order = AV.ArtCategoryOrder and AV.ArtCategoryOrder()
     if order and AV.GetArtList and AV.GetArtList() then
@@ -1653,7 +1654,7 @@ function ArtBrowser:BuildItems()
     -- On a bar the Nyx fills come first, whatever the shape chip says;
     -- the "Nyx Fills" category lists only them.
     local nyx = {}
-    local nyxFirst = self.target and self.target.bar and not self.chipSource
+    local nyxFirst = self.target and (self.target.bar or self.target.nyxFills) and not self.chipSource
     if nyxFirst then
         local list = {}
         -- A fill tagged for removal only shows in developer mode.

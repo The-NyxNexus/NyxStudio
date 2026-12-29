@@ -1,9 +1,9 @@
 -- NyxStudio/Modules/Resources/ResourceDefs.lua
--- Last updated: December 5, 2026 10:26pm Pacific
+-- Last updated: December 29, 2026 10:55am Pacific
 --
 -- The list of every resource a bar can track: health, primary power, each
--- class resource, and two that are not plain power values (Stagger and
--- Runes). A bar's saved settings hold only a resource key such as
+-- class resource, and some that are not plain power values (Stagger,
+-- Runes, Soul Fragments and Devourer Souls). A bar's saved settings hold only a resource key such as
 -- "SOUL_SHARDS"; the entry for that key says how to read the current and
 -- maximum value, which game events can change it, and whether the bar is
 -- drawn as pips. Also the icon each resource shows on a bar's badge.
@@ -172,9 +172,11 @@ table.insert(order, "MAELSTROM_WEAPON")
 --------------------------------------------------------------------------
 -- Vengeance Soul Fragments
 -- The count of fragments, read from Soul Cleave's cast count (the way the
--- game's own fragment display reads it). In combat the count is secret:
--- it is passed on untouched and drawn by the pips' status bars
--- (Bar:ShowSecretPips), which take a secret value where addon math can't.
+-- game's own fragment display reads it). In combat the count is secret
+-- and is passed on untouched. Up to 12.1 the pips' status bars draw it
+-- (Bar:ShowSecretPips); from 12.2 the game refuses that and the pip step
+-- fonts draw it instead. The count kept by hand in SoulCount.lua is the
+-- backup if those fonts don't load.
 --------------------------------------------------------------------------
 
 AR.SOUL_FRAGMENTS_SPELL = 228477 -- Soul Cleave
@@ -195,14 +197,67 @@ Defs.SOUL_FRAGMENTS = {
         if unit ~= "player" or not (C_Spell and C_Spell.GetSpellCastCount) then return 0 end
         local ok, n = pcall(C_Spell.GetSpellCastCount, AR.SOUL_FRAGMENTS_SPELL)
         if not ok or n == nil then return 0 end
-        -- A secret count goes on as it is; only a readable one is checked.
-        if AR.IsSecret and AR.IsSecret(n) then return n end
+        if AR.IsSecret and AR.IsSecret(n) then
+            -- The secret count goes on as it is: the pips draw it with
+            -- status bars, or from 12.2 with the pip step fonts (Bar.lua).
+            -- Only if 12.2 refuses the status bars and the fonts don't load
+            -- does the hand count stand in (SoulCount.lua).
+            if AR.SoulCount and AR.SecretCountRefused and AR.SecretCountRefused(n)
+                and not (AR.PipFontsWork and AR.PipFontsWork()) then
+                return AR.SoulCount.Get()
+            end
+            return n
+        end
         n = tonumber(n) or 0
-        return math.max(0, math.min(AR.SOUL_FRAGMENTS_MAX, n))
+        n = math.max(0, math.min(AR.SOUL_FRAGMENTS_MAX, n))
+        if AR.SoulCount then AR.SoulCount.Sync(n) end
+        return n
     end,
     GetMax = function() return AR.SOUL_FRAGMENTS_MAX end,
 }
 table.insert(order, "SOUL_FRAGMENTS")
+
+--------------------------------------------------------------------------
+-- Blood Bone Shield
+-- The stacks of Bone Shield as points. The buff itself can't be read in
+-- combat, but Marrowrend's cast count is the number of stacks, like Soul
+-- Cleave's is the number of Soul Fragments: secret in combat, drawn by the
+-- pips the same way. [tested in game on 12.1.7, December 29, 2026: the
+-- count followed the buff through 5 and 9 stacks in combat]
+-- The most stacks (10, or 12 with a talent) is asked of the game.
+--------------------------------------------------------------------------
+
+AR.BONE_SHIELD = { SPELL = 195182, BUFF = 195181, MAX = 10 } -- Marrowrend, Bone Shield
+
+Defs.BONE_SHIELD = {
+    key = "BONE_SHIELD",
+    label = "Bone Shield (Blood)",
+    segmented = true,
+    color = { 0.86, 0.80, 0.68 },
+    secretPips = true,
+    -- A group can show half as many pips and overcharge them for the second
+    -- half of the stacks (cfg.pip.overflow true; off unless picked).
+    overflowHalf = true,
+    poll = true,
+    events = { "SPELL_UPDATE_USES", "SPELL_UPDATE_CHARGES", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_AURA" },
+    GetCurrent = function(unit)
+        if unit ~= "player" or not (C_Spell and C_Spell.GetSpellCastCount) then return 0 end
+        local ok, n = pcall(C_Spell.GetSpellCastCount, AR.BONE_SHIELD.SPELL)
+        if not ok or n == nil then return 0 end
+        if AR.IsSecret and AR.IsSecret(n) then return n end
+        return math.max(0, tonumber(n) or 0)
+    end,
+    GetMax = function()
+        if C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
+            local ok, n = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, AR.BONE_SHIELD.BUFF)
+            if ok and n ~= nil and not (AR.IsSecret and AR.IsSecret(n)) and type(n) == "number" and n >= 1 and n <= 15 then
+                AR.BONE_SHIELD.MAX = n
+            end
+        end
+        return AR.BONE_SHIELD.MAX
+    end,
+}
+table.insert(order, "BONE_SHIELD")
 
 --------------------------------------------------------------------------
 -- Brewmaster Stagger
@@ -230,6 +285,74 @@ Defs.STAGGER = {
     GetMax = function(unit) return (UnitHealthMax(unit)) end,
 }
 table.insert(order, "STAGGER")
+
+--------------------------------------------------------------------------
+-- Devourer Souls
+-- The souls a Devourer Demon Hunter collects, read the way the game's own
+-- bar reads them (Blizzard_UnitFrame/DemonHunterSoulFragmentsBar.lua,
+-- live branch, December 2026): outside Void Metamorphosis, the stacks of
+-- Dark Heart toward the transformation (out of 50, or 35 with Soul
+-- Glutton: the most stacks Dark Heart can have); inside it, the stacks of
+-- Silence the Whispers toward the next Collapsing Star (out of its cost).
+-- Up to 50 is too many for pips, so it is a smooth bar only, like Fury.
+-- If the game hides the stacks in combat they are passed on untouched and
+-- drawn by the secret-value fill (Bar:ShowSecretValue).
+--------------------------------------------------------------------------
+
+AR.DEVOURER = {
+    VOID_META = 1217607,     -- Void Metamorphosis
+    DARK_HEART = 1225789,    -- Dark Heart: souls toward Void Metamorphosis
+    WHISPERS = 1227702,      -- Silence the Whispers: souls toward Collapsing Star
+    META_COST = 50,          -- Used only if the game's own number can't be read.
+    STAR_COST = 30,
+}
+
+-- Returns the player's aura with spellID, or nil.
+local function PlayerAura(spellID)
+    if not (C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID) then return nil end
+    local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, spellID)
+    if ok and type(aura) == "table" then return aura end
+    return nil
+end
+
+-- Returns true while the player is in Void Metamorphosis.
+function AR.InVoidMetamorphosis()
+    return PlayerAura(AR.DEVOURER.VOID_META) ~= nil
+end
+
+Defs.DEVOURER_SOULS = {
+    key = "DEVOURER_SOULS",
+    label = "Souls (Devourer)",
+    segmented = false,
+    color = { 0.42, 0.22, 0.95 },
+    -- The stacks change with auras; the timer also catches the switch in
+    -- and out of Void Metamorphosis.
+    poll = true,
+    events = { "UNIT_AURA", "UNIT_SPELLCAST_SUCCEEDED" },
+    GetCurrent = function(unit)
+        if unit ~= "player" then return 0 end
+        local aura = PlayerAura(AR.InVoidMetamorphosis() and AR.DEVOURER.WHISPERS or AR.DEVOURER.DARK_HEART)
+        if not aura then return 0 end
+        local n = aura.applications
+        if AR.IsSecret and AR.IsSecret(n) then return n end
+        return tonumber(n) or 0
+    end,
+    GetMax = function(unit)
+        if AR.InVoidMetamorphosis() then
+            if type(GetCollapsingStarCost) == "function" then
+                local ok, n = pcall(GetCollapsingStarCost)
+                if ok and n ~= nil and (AR.IsSecret and AR.IsSecret(n) or (tonumber(n) or 0) > 0) then return n end
+            end
+            return AR.DEVOURER.STAR_COST
+        end
+        if C_Spell and C_Spell.GetSpellMaxCumulativeAuraApplications then
+            local ok, n = pcall(C_Spell.GetSpellMaxCumulativeAuraApplications, AR.DEVOURER.DARK_HEART)
+            if ok and n ~= nil and (AR.IsSecret and AR.IsSecret(n) or (tonumber(n) or 0) > 0) then return n end
+        end
+        return AR.DEVOURER.META_COST
+    end,
+}
+table.insert(order, "DEVOURER_SOULS")
 
 --------------------------------------------------------------------------
 -- Icons
@@ -265,11 +388,22 @@ AR.ResourceIcons = {
 -- icon of the power the player has right now, and mana's when that
 -- cannot be read.
 function AR.ResourceIcon(key)
+    -- Devourer Souls take Void Metamorphosis's icon, asked of the game.
+    if key == "DEVOURER_SOULS" and C_Spell and C_Spell.GetSpellTexture then
+        local ok, icon = pcall(C_Spell.GetSpellTexture, AR.DEVOURER.VOID_META)
+        if ok and icon then return icon end
+        return "Interface\\Icons\\Ability_DemonHunter_SoulCleave"
+    end
     -- Soul Fragments take Soul Cleave's icon, asked of the game.
     if key == "SOUL_FRAGMENTS" and C_Spell and C_Spell.GetSpellTexture then
         local ok, icon = pcall(C_Spell.GetSpellTexture, AR.SOUL_FRAGMENTS_SPELL)
         if ok and icon then return icon end
         return "Interface\\Icons\\Ability_DemonHunter_SoulCleave"
+    end
+    -- Bone Shield takes its buff's icon.
+    if key == "BONE_SHIELD" and C_Spell and C_Spell.GetSpellTexture then
+        local ok, icon = pcall(C_Spell.GetSpellTexture, AR.BONE_SHIELD.BUFF)
+        return ok and icon or "Interface\\Icons\\Ability_DeathKnight_BoneShield"
     end
     if key == "POWER" then
         local token
@@ -446,18 +580,38 @@ end
 AR.PIP_ONLY_RESOURCES = {
     COMBO_POINTS = true, SOUL_SHARDS = true, HOLY_POWER = true, CHI = true,
     ARCANE_CHARGES = true, ESSENCE = true, RUNES = true,
-    MAELSTROM_WEAPON = true, SOUL_FRAGMENTS = true,
+    MAELSTROM_WEAPON = true, SOUL_FRAGMENTS = true, BONE_SHIELD = true,
 }
 
 -- Returns the Resource Bars resource menu: AR.MenuResources without the
--- class points of AR.PIP_ONLY_RESOURCES, except current (a bar saved with
--- one keeps it in its menu).
+-- class points of AR.PIP_ONLY_RESOURCES and without resources the
+-- character's class never has, except current (a bar saved with one
+-- keeps it in its menu).
 function AR.BarMenuResources(current)
     local list = {}
     for _, key in ipairs(AR.MenuResources(current)) do
-        if not AR.PIP_ONLY_RESOURCES[key] or key == current then list[#list + 1] = key end
+        if (not AR.PIP_ONLY_RESOURCES[key] and AR.ClassCanUse(key)) or key == current then list[#list + 1] = key end
     end
     return list
+end
+
+-- Returns true when some spec of the character's class can use a
+-- resource (Health and Primary Power always; every resource when the
+-- class or its specs aren't known, and in WoW Forever). A druid can use
+-- Mana, Energy, Rage, Combo Points and Astral Power; a rogue Energy and
+-- Combo Points (December 20, 2026).
+function AR.ClassCanUse(resource)
+    if NS.IsForever then return true end
+    local _, classToken = UnitClass("player")
+    for _, c in ipairs(AR.CLASS_SPECS or {}) do
+        if c[1] == classToken then
+            for _, sp in ipairs(c[3]) do
+                if AR.SpecCanUse(resource, sp[1]) then return true end
+            end
+            return false
+        end
+    end
+    return true
 end
 
 --------------------------------------------------------------------------
@@ -506,7 +660,7 @@ AR.SPEC_RESOURCES = {
     [261] = { main = { "ENERGY", "COMBO_POINTS" } },
     [256] = { main = { "MANA" } }, [257] = { main = { "MANA" } },
     [258] = { main = { "INSANITY" }, has = { "MANA" } },
-    [250] = { main = { "RUNIC_POWER", "RUNES" } }, [251] = { main = { "RUNIC_POWER", "RUNES" } },
+    [250] = { main = { "RUNIC_POWER", "RUNES", "BONE_SHIELD" } }, [251] = { main = { "RUNIC_POWER", "RUNES" } },
     [252] = { main = { "RUNIC_POWER", "RUNES" } },
     [262] = { main = { "MAELSTROM" }, has = { "MANA" } },
     [263] = { main = { "MAELSTROM_WEAPON" }, has = { "MANA" } },
@@ -522,7 +676,7 @@ AR.SPEC_RESOURCES = {
     [103] = { main = { "ENERGY", "COMBO_POINTS" }, has = DRUID_FORMS },
     [104] = { main = { "RAGE" }, has = DRUID_FORMS },
     [105] = { main = { "MANA" }, has = DRUID_FORMS },
-    [577] = { main = { "FURY" } }, [581] = { main = { "FURY", "SOUL_FRAGMENTS" }, has = { "PAIN" } }, [1480] = { main = { "FURY" } },
+    [577] = { main = { "FURY" } }, [581] = { main = { "FURY", "SOUL_FRAGMENTS" }, has = { "PAIN" } }, [1480] = { main = { "FURY", "DEVOURER_SOULS" } },
     [1467] = { main = { "ESSENCE" }, has = { "MANA" } },
     [1468] = { main = { "MANA", "ESSENCE" } },
     [1473] = { main = { "ESSENCE" }, has = { "MANA" } },
