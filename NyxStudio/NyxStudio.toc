@@ -1,10 +1,10 @@
 # Last updated: December 20, 2026 2:56am Pacific
-## Interface: 120100, 120105, 120107
+## Interface: 120100, 120105, 120107, 120200
 ## Title: |cff33ffccNyx|r|cff9966ffStudio|r
 ## Notes: Style your interface: a cast bar, resource bars, class pips, cooldown tracker bars, and art or 3D models anywhere on screen, all in one window. |cffaaaaaaSlash: /studio or /nyx|r
 ## Author: Nyx
 ## IconTexture: Interface\AddOns\NyxStudio\Art\NyxStudio_icon
-## Version: 1.1.0
+## Version: 1.1.1
 ## SavedVariables: NyxStudioDB, NyxStudioCooldownsDB
 ## SavedVariablesPerCharacter: NyxStudioViewerDB, NyxStudioThemesDB, NyxStudioCastBarDB, NyxStudioResourcesDB
 ## X-Curse-Project-Name: NyxStudio

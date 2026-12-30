@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Resources/Bar.lua
--- Last updated: December 29, 2026 10:55am Pacific
+-- Last updated: December 29, 2026 10:30pm Pacific
 --
 -- One resource bar on screen. Builds its frames (a 3D model background, an
 -- optional 2D art layer, a fill that is either smooth or a row of pips,
@@ -2361,6 +2361,8 @@ function Bar:PositionSpark(pct)
     self:SizeSparks()
     self.spark:ClearAllPoints()
     self.spark2:ClearAllPoints()
+    self:FreeSpark(self.spark)
+    self:FreeSpark(self.spark2)
     self.spark:SetAlpha(1)
     if cfg.growth == "CENTER" then
         if cfg.orientation == "VERTICAL" then
@@ -4113,11 +4115,12 @@ local SPARK_STEPS = {
 -- texture tex, which the game moves, so no math runs on the value. Always shows it;
 -- Never hides it. The other modes need to know how full the bar is: the
 -- game works that out with a step curve on the resource's percent and
--- the result becomes the spark's opacity. Without that, Hide when empty
--- keeps the spark shown and Only when full or empty hide it.
+-- the result becomes the spark's opacity. Where the game refuses that
+-- (12.2), a window the game moves shows or hides it (Bar:WindowSpark).
 function Bar:PlaceSecretSpark(spark, tex, edge)
     local cfg = self.config
     self:SizeSparks()
+    self:FreeSpark(spark)
     spark:ClearAllPoints()
     spark:SetAlpha(1)
     local mode = cfg.sparkShowMode or "ALWAYS"
@@ -4127,17 +4130,78 @@ function Bar:PlaceSecretSpark(spark, tex, edge)
     end
     spark:SetPoint("CENTER", tex, edge, 0, 0)
     spark:Show()
-    if SPARK_STEPS[mode] and not self:SparkAlphaFromCurve(mode, spark) and mode ~= "HIDE_EMPTY" then
-        spark:Hide()
+    if SPARK_STEPS[mode] and not self:SparkAlphaFromCurve(mode, spark) then
+        self:WindowSpark(spark, tex, edge, mode)
     end
+end
+
+-- Takes a spark out of its window (Bar:WindowSpark).
+function Bar:FreeSpark(spark)
+    if not spark.windowed then return end
+    spark.windowed = nil
+    spark:SetParent(self.sparkFrame)
+    spark.window:Hide()
+end
+
+-- Shows or hides a secret bar's spark by where the fill's edge is, with
+-- no value read: the spark sits in a clipping frame (its window) that
+-- only has room for it when it should be seen.
+--   Hide when empty: the spark rides the edge, and the window starts half
+--     a spark past the bar's start, so an edge at the start is outside it.
+--   Only when full: the spark waits at the bar's end, and the window runs
+--     from there to the fill's edge.
+--   Only when empty: the spark waits at the bar's start, and the window
+--     runs from the fill's edge to there.
+-- edge is the side of tex that moves (Bar:SecretEdge).
+function Bar:WindowSpark(spark, tex, edge, mode)
+    local cfg, frame = self.config, self.frame
+    local win = spark.window
+    if not win then
+        win = CreateFrame("Frame", nil, self.sparkFrame)
+        win:SetClipsChildren(true)
+        spark.window = win
+    end
+    win:SetFrameLevel(self.sparkFrame:GetFrameLevel())
+    local vertical = cfg.orientation == "VERTICAL"
+    local back = edge == "LEFT" or edge == "BOTTOM"
+    local half = AR.SPARK_THICKNESS / 2
+    -- The bar's start and end for this edge: a center fill starts in the middle.
+    local start = cfg.growth == "CENTER" and "CENTER" or (vertical and (back and "TOP" or "BOTTOM") or (back and "RIGHT" or "LEFT"))
+    local near, far -- { relative to, its point, how far along the growth }
+    if mode == "FULL_ONLY" then
+        near, far = { frame, edge, -half }, { tex, edge, half }
+    elseif mode == "EMPTY_ONLY" then
+        near, far = { tex, edge, -half }, { frame, start, half }
+    else
+        near, far = { frame, start, half }, { frame, edge, half }
+    end
+    local low, high = vertical and "BOTTOM" or "LEFT", vertical and "TOP" or "RIGHT"
+    local dir = back and -1 or 1
+    win:ClearAllPoints()
+    for side, at in pairs({ [back and high or low] = near, [back and low or high] = far }) do
+        local d = at[3] * dir
+        win:SetPoint(side, at[1], at[2], vertical and 0 or d, vertical and d or 0)
+    end
+    -- Room across the bar for a Large spark.
+    if vertical then win:SetWidth(frame:GetWidth() * 2) else win:SetHeight(frame:GetHeight() * 2) end
+    spark:SetParent(win)
+    spark.windowed = true
+    if mode == "FULL_ONLY" or mode == "EMPTY_ONLY" then
+        spark:ClearAllPoints()
+        spark:SetPoint("CENTER", frame, mode == "FULL_ONLY" and edge or start, 0, 0)
+    end
+    win:Show()
+    spark:Show()
 end
 
 -- Sets the spark's opacity from a step curve the game evaluates on the
 -- resource's percent (possibly secret) inside its own percent function,
 -- since a curve refuses a secret value from addon code. Returns false
--- when the game lacks what it needs or does not return a number.
+-- when the game lacks what it needs, does not return a number, or
+-- refuses the result as an opacity (12.2; it is not asked again then).
 function Bar:SparkAlphaFromCurve(mode, spark)
     spark = spark or self.spark
+    if AR.sparkAlphaRefused then return false end
     if not (C_CurveUtil and C_CurveUtil.CreateCurve) then return false end
     -- Learns the percent scale while the percent is readable.
     if AR.ResourcePercent(self.config.resource) == nil then return false end
@@ -4157,7 +4221,10 @@ function Bar:SparkAlphaFromCurve(mode, spark)
         spark:SetAlpha(alpha)
         usable = true
     end)
-    if not ok then AR.ReportError("work out when to show the spark", err) end
+    if not ok then
+        AR.sparkAlphaRefused = true
+        AR.lastError = "The spark's opacity was refused: " .. tostring(err)
+    end
     return ok and usable
 end
 

@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Resources/Tab.lua
--- Last updated: December 24, 2026 9:51pm Pacific
+-- Last updated: December 29, 2026 10:30pm Pacific
 --
 -- The Resource Bars tab: the list of bars on the left and an editor for
 -- the chosen bar on the right, with one row of tabs in the order every
@@ -2100,7 +2100,7 @@ function Tab:BuildText(c)
         notes = { spark = "The spark rides the moving edge of a smooth fill; bars in blocks have none." },
     }))
     local tp = self.textPanel
-    UI.Tooltip(tp.sparkMode, "Spark shows", "When the spark shows. When the game hides your numbers in combat, Hide when empty may keep the spark showing.")
+    UI.Tooltip(tp.sparkMode, "Spark shows", "When the spark shows.")
     UI.Tooltip(tp.sparkSize, "Spark size", "Regular is as tall as the bar. Large is a quarter taller, so it reaches a little past the bar's edges.")
     self.textCheck, self.sparkCheck, self.sparkMenu, self.sparkSize = tp.textChecks[1], tp.spark, tp.sparkMode, tp.sparkSize
     self.iconTextPanel = Track(AV.BuildTextSpark(c, COL_RX, -12, {

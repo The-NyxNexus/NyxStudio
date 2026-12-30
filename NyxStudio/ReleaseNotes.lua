@@ -1,5 +1,5 @@
 -- NyxStudio/ReleaseNotes.lua
--- Last updated: December 29, 2026 10:50am Pacific
+-- Last updated: December 29, 2026 11:49pm Pacific
 --
 -- What changed in each version, for players. NyxNexus's what's new
 -- window (NyxGuide.lua) shows the entries newer than the version a player
@@ -10,8 +10,15 @@
 local ADDON_NAME, NS = ...
 
 NS.ReleaseNotes = {
-    -- 1.1.0: draft for review (December 29, 2026). Set the date
-    -- on release day.
+    {
+        version = "1.1.1",
+        date = "December 30, 2026",
+        fixed = {
+            "Ready for patch 12.2: the game no longer calls NyxStudio out of date there.",
+            "On 12.2, a bar's spark follows its Spark shows setting again, and no message about it appears in chat.",
+            "The Nyx HUD page now lists the designed HUDs on your other specs.",
+        },
+    },
     {
         version = "1.1.0",
         date = "December 29, 2026",

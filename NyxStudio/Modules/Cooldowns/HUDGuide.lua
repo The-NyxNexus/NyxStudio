@@ -1,5 +1,5 @@
 -- NyxStudio/Modules/Cooldowns/HUDGuide.lua
--- Last updated: December 29, 2026 12:55am Pacific
+-- Last updated: December 29, 2026 10:30pm Pacific
 --
 -- The Nyx HUD's guided setup (HUD.lua; December 20, 2026). Three
 -- pages in one small window:
@@ -518,6 +518,10 @@ function HUD.RefreshPage()
     p.remove:SetEnabled(rec ~= nil or mine)
     local names = {}
     for id in pairs(recs) do if id ~= specID then names[#names + 1] = SpecName(id) end end
+    -- The designed HUDs keep their own records.
+    for id in pairs(K and K.designs or {}) do
+        if id ~= specID and not recs[id] and K.IsOn(id) then names[#names + 1] = SpecName(id) end
+    end
     table.sort(names)
     p.others:SetText(#names > 0 and ("Built on " .. AV.MyLabel() .. ": " .. table.concat(names, ", ") .. ". Switch spec to see or change them.")
         or "No other spec has a Nyx HUD on " .. AV.MyLabel() .. ".")

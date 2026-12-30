@@ -1,5 +1,5 @@
 # Last updated: December 7, 2026 12:33am Pacific
-## Interface: 120100, 120105, 120107
+## Interface: 120100, 120105, 120107, 120200
 ## Title: |cff33ffccNyx|r|cff9966ffStudio|r Index
 ## Notes: The full list of game models, spell textures, atlases and hand-picked interface art that NyxStudio's browsers search. NyxStudio loads it only when you search; it never loads on its own.
 ## Author: Nyx

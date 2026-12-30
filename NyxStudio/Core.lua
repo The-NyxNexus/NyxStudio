@@ -1,5 +1,5 @@
 -- NyxStudio/Core.lua
--- Last updated: December 29, 2026 12:15pm Pacific
+-- Last updated: December 29, 2026 11:49pm Pacific
 --
 -- Shared core for NyxStudio: the tool list, the account-wide settings
 -- (which tools are on, the window, the ElvUI look), the tab registry the
@@ -10,11 +10,11 @@
 local ADDON_NAME, NS = ...
 -- Most recent edit time of this addon's files, shown on the Home tab.
 NyxNexus_LastUpdated = NyxNexus_LastUpdated or {}
-NyxNexus_LastUpdated[ADDON_NAME] = "2026-12-29 12:15"
+NyxNexus_LastUpdated[ADDON_NAME] = "2026-12-29 22:30"
 
 -- Version shown on the Home tab. It matches the "## Version:" line in
 -- NyxStudio.toc.
-NS.Version = "1.1.0"
+NS.Version = "1.1.1"
 
 --------------------------------------------------------------------------
 -- Chat output
